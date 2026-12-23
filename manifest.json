@@ -1,0 +1,98 @@
+{
+  "id": "family-hub",
+  "name": "Family Hub",
+  "version": "1.0.0",
+  "description": "Shared temple attendance goals, scripture study streaks, seasonal gratitude tree, and grocery bargain finds.",
+  "author": "OpenSkyLight Community",
+  "repo": "JimmyLeBaron/openskylight-family-hub",
+  "hasSettings": true,
+  "entry": {
+    "main": "main.js",
+    "renderer": "renderer.js",
+    "companion": "companion.js"
+  },
+  "tiles": [
+    {
+      "id": "temple-goal",
+      "label": "Temple goal",
+      "description": "Monthly shared family temple attendance goal",
+      "minW": 2,
+      "minH": 2,
+      "defaultW": 4,
+      "defaultH": 2,
+      "allowMultiple": false,
+      "navPageId": "goals",
+      "interactive": true
+    },
+    {
+      "id": "scripture-study",
+      "label": "Scripture study",
+      "description": "Daily scripture study streaks and quick check-in",
+      "minW": 2,
+      "minH": 2,
+      "defaultW": 4,
+      "defaultH": 2,
+      "allowMultiple": false,
+      "navPageId": "goals",
+      "interactive": true
+    },
+    {
+      "id": "gratitude-tree",
+      "label": "Gratitude tree",
+      "description": "Seasonal family gratitude tree with recent leaves",
+      "minW": 2,
+      "minH": 2,
+      "defaultW": 3,
+      "defaultH": 3,
+      "allowMultiple": false,
+      "navPageId": "gratitude",
+      "interactive": true
+    },
+    {
+      "id": "bargain-finds",
+      "label": "Bargain finds",
+      "description": "Recent grocery store deals shared by family",
+      "minW": 2,
+      "minH": 2,
+      "defaultW": 4,
+      "defaultH": 2,
+      "allowMultiple": false,
+      "navPageId": "bargains",
+      "interactive": true
+    }
+  ],
+  "pages": [
+    {
+      "id": "goals",
+      "label": "Goals",
+      "showInNav": true
+    },
+    {
+      "id": "gratitude",
+      "label": "Tree",
+      "showInNav": true
+    },
+    {
+      "id": "bargains",
+      "label": "Deals",
+      "showInNav": true
+    }
+  ],
+  "companionPages": [
+    {
+      "id": "goals",
+      "label": "Goals",
+      "showInNav": true
+    },
+    {
+      "id": "gratitude",
+      "label": "Tree",
+      "showInNav": true
+    },
+    {
+      "id": "bargains",
+      "label": "Deals",
+      "showInNav": true
+    }
+  ]
+}
