@@ -58,7 +58,7 @@ function makeMockCtx(dataDir, fetchImpl) {
 test('manifest.json matches extension spec and declares 4 tiles, 3 kiosk pages, 3 companion pages', () => {
   const manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8'))
   assert.equal(manifest.id, 'family-hub')
-  assert.equal(manifest.version, '1.0.0')
+  assert.equal(manifest.version, '1.0.1')
   assert.equal(manifest.hasSettings, true)
   assert.deepEqual(
     manifest.tiles.map((t) => t.id),

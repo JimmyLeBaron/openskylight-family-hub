@@ -143,6 +143,7 @@ await esbuild.build({
 })
 
 copyFileSync(join(root, 'manifest.json'), join(bundleDir, 'manifest.json'))
+copyFileSync(join(root, 'src/style.css'), join(bundleDir, 'style.css'))
 
 const zipBuf = createZipBuffer(bundleDir, 'family-hub')
 writeFileSync(join(distDir, 'family-hub.zip'), zipBuf)

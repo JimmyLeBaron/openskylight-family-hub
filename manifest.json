@@ -1,7 +1,7 @@
 {
   "id": "family-hub",
   "name": "Family Hub",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Shared temple attendance goals, scripture study streaks, seasonal gratitude tree, and grocery bargain finds.",
   "author": "OpenSkyLight Community",
   "repo": "JimmyLeBaron/openskylight-family-hub",
@@ -9,7 +9,8 @@
   "entry": {
     "main": "main.js",
     "renderer": "renderer.js",
-    "companion": "companion.js"
+    "companion": "companion.js",
+    "style": "style.css"
   },
   "tiles": [
     {
