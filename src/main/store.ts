@@ -35,6 +35,7 @@ export interface GratitudeLeafRow {
   id: string
   householdId: string
   year: number
+  periodDate?: string | null
   authorMemberId: string | null
   authorName: string
   authorColor: string

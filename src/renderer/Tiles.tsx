@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { currentMonth, currentYear } from '../shared/dates'
+import { currentMonth } from '../shared/dates'
 import { formatMonthName } from '../shared/format'
-import { tagColorForLeaf } from '../shared/gratitudeSeasons'
+import { getSeasonById, tagColorForLeaf } from '../shared/gratitudeSeasons'
+import { ReadableSeasonalLeaf, SeasonalTreeScene, leafDisplayText } from '../shared/GratitudeTreeSvg'
 import type {
   BargainFeedDto,
   FamilyHubStatusDto,
@@ -11,12 +12,7 @@ import type {
 } from '../shared/types'
 import { getSdk, useHubMutation, useHubQuery } from './sdk'
 import { TempleCircleGrid } from './TempleCircleGrid'
-import {
-  ReadableSeasonalLeaf,
-  SeasonalTreeScene,
-  leafDisplayText,
-  useCurrentGratitudeSeason
-} from './TreeIllustration'
+import { useCurrentGratitudeSeason } from './TreeIllustration'
 
 interface TileProps {
   tile: unknown
@@ -203,12 +199,9 @@ export function ScriptureStudyTile({ compact }: TileProps) {
 
 export function GratitudeTreeTile({ compact }: TileProps) {
   const sdk = getSdk()
-  const year = currentYear(sdk.format.ZONE)
-  const season = useCurrentGratitudeSeason()
-  const { data: tree, isPending } = useHubQuery<GratitudeTreeDto>('gratitude:getTree', {
-    householdId: 'local',
-    year
-  })
+  const fallbackSeason = useCurrentGratitudeSeason()
+  const { data: tree, isPending } = useHubQuery<GratitudeTreeDto>('gratitude:getTree', {})
+  const season = tree ? getSeasonById(tree.period.seasonId) : fallbackSeason
   const allLeaves = tree?.leaves ?? []
   const recent = allLeaves.slice(compact ? -1 : -2).reverse()
 
@@ -265,6 +258,7 @@ export function GratitudeTreeTile({ compact }: TileProps) {
                 <ReadableSeasonalLeaf
                   key={leaf.id}
                   text={leafDisplayText(leaf)}
+                  authorName={leaf.authorName}
                   x={slot.x}
                   y={slot.y}
                   rot={slot.rot}
@@ -285,11 +279,11 @@ export function GratitudeTreeTile({ compact }: TileProps) {
       )}
 
       <div className="mt-2 flex shrink-0 items-center justify-between gap-2 border-t border-line/70 pt-2">
-        <span className="text-xs font-bold text-ink-faint">{season.label}</span>
+        <span className="truncate text-xs font-bold text-ink-faint">{tree?.period.label ?? season.label}</span>
         <button
           type="button"
           onClick={() => sdk.navigate('ext:family-hub:gratitude')}
-          className="pressable min-h-10 rounded-full bg-ember px-4 text-sm font-extrabold text-white shadow-sm"
+          className="pressable min-h-10 shrink-0 rounded-full bg-ember px-4 text-sm font-extrabold text-white shadow-sm"
         >
           + Add Leaf
         </button>

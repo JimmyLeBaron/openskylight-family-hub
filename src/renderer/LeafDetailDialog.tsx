@@ -1,22 +1,23 @@
 import { useState } from 'react'
 import { formatLongDate } from '../shared/format'
-import { tagColorForLeaf } from '../shared/gratitudeSeasons'
+import { tagColorForLeaf, type GratitudeSeasonConfig } from '../shared/gratitudeSeasons'
+import { SeasonalShapeBadge } from '../shared/GratitudeTreeSvg'
 import type { GratitudeLeafDto } from '../shared/types'
 import { getSdk, useHubMutation, useHubQuery } from './sdk'
-import { SeasonalShapeBadge, useCurrentGratitudeSeason } from './TreeIllustration'
 
 export function LeafDetailDialog({
   leaf,
+  season,
   canDelete,
   onClose
 }: {
   leaf: GratitudeLeafDto | null
+  season: GratitudeSeasonConfig
   canDelete: boolean
   onClose: () => void
 }) {
   const sdk = getSdk()
   const { BigButton, Dialog, PinDialog } = sdk.ui
-  const season = useCurrentGratitudeSeason()
   const deleteMut = useHubMutation<{ id: string }>('gratitude:deleteLeaf')
   const { data: auth } = sdk.useAuthStatus()
   const [pinPrompt, setPinPrompt] = useState(false)
@@ -55,6 +56,7 @@ export function LeafDetailDialog({
 
   const formattedDate = formatLongDate(leaf.createdAt, sdk.format.ZONE)
   const pal = tagColorForLeaf(season, leaf.id, 0)
+  const authorLabel = leaf.authorName?.trim() || 'Family'
 
   return (
     <>
@@ -63,7 +65,7 @@ export function LeafDetailDialog({
           <div className="flex items-center gap-3">
             <SeasonalShapeBadge season={season} fill={pal.fill} border={pal.border} className="h-12 w-12 shrink-0" />
             <div className="min-w-0 flex-1">
-              <h3 className="truncate font-display text-2xl font-semibold text-ink">Gratitude Note</h3>
+              <h3 className="truncate font-display text-2xl font-semibold text-ink">From {authorLabel}</h3>
               <p className="text-sm font-bold text-ink-faint">{formattedDate}</p>
             </div>
           </div>
@@ -82,11 +84,17 @@ export function LeafDetailDialog({
                 ) : mediaErr || !media ? (
                   <p className="text-base font-bold text-ember-deep">Could not load drawing.</p>
                 ) : (
-                  <img src={media.dataUrl} alt={leaf.caption ?? 'Drawing'} className="max-h-[420px] w-full object-contain" />
+                  <img
+                    src={media.dataUrl}
+                    alt={leaf.caption ?? 'Drawing'}
+                    className="max-h-[420px] w-full object-contain"
+                  />
                 )}
               </div>
               {leaf.caption && (
-                <p className="whitespace-pre-wrap text-center font-display text-xl font-semibold text-ink">{leaf.caption}</p>
+                <p className="whitespace-pre-wrap text-center font-display text-xl font-semibold text-ink">
+                  {leaf.caption}
+                </p>
               )}
             </div>
           )}
@@ -112,7 +120,7 @@ export function LeafDetailDialog({
                 Delete Note
               </BigButton>
             ) : (
-              <span className="text-sm font-bold text-ink-faint">Read-only family tree</span>
+              <span />
             )}
             <BigButton onClick={onClose}>Close</BigButton>
           </div>

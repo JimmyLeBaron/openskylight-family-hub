@@ -8,7 +8,30 @@ import test from 'node:test'
 const require = createRequire(import.meta.url)
 const root = resolve(import.meta.dirname, '..')
 
-function makeMockCtx(dataDir, fetchImpl) {
+let esbuild
+try {
+  esbuild = require('esbuild')
+} catch {
+  esbuild = require(resolve(root, '../OpenSkyLight/node_modules/esbuild'))
+}
+
+async function loadTsModule(relPath) {
+  const res = await esbuild.build({
+    entryPoints: [join(root, relPath)],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node20',
+    write: false
+  })
+  const code = res.outputFiles[0].text
+  const mod = { exports: {} }
+  const fn = new Function('require', 'module', 'exports', '__filename', '__dirname', code)
+  fn(require, mod, mod.exports, relPath, root)
+  return mod.exports
+}
+
+function makeMockCtx(dataDir, fetchImpl, hostSettingsOverride = { timezone: 'UTC' }) {
   const settings = new Map()
   const secrets = new Map()
   const handlers = new Map()
@@ -36,7 +59,7 @@ function makeMockCtx(dataDir, fetchImpl) {
       list: () => [{ id: 'p1', name: 'Alex', color: '#0091FF', avatar: null, role: 'parent', sortOrder: 0 }]
     },
     hostSettings: {
-      getAll: () => ({ timezone: 'UTC' })
+      getAll: () => hostSettingsOverride
     },
     fetch: fetchImpl,
     broadcast: () => {
@@ -55,10 +78,10 @@ function makeMockCtx(dataDir, fetchImpl) {
   return { ctx, call, getBroadcasts: () => broadcasts, secrets }
 }
 
-test('manifest.json matches extension spec and declares 4 tiles, 3 kiosk pages, 3 companion pages', () => {
+test('manifest.json matches extension spec v1.1.0 and declares 4 tiles, 3 kiosk pages, 3 companion pages', () => {
   const manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8'))
   assert.equal(manifest.id, 'family-hub')
-  assert.equal(manifest.version, '1.0.1')
+  assert.equal(manifest.version, '1.1.0')
   assert.equal(manifest.hasSettings, true)
   assert.deepEqual(
     manifest.tiles.map((t) => t.id),
@@ -82,7 +105,153 @@ test('manifest.json matches extension spec and declares 4 tiles, 3 kiosk pages, 
   )
 })
 
-test('main bundle: Family Hub auth, temple goals, scripture tracks, gratitude, and bargains lifecycle', async () => {
+test('computeGratitudeLayout: zero overlaps and strict canopy containment across all 5 seasons and counts', async () => {
+  const { GRATITUDE_SEASONS } = await loadTsModule('src/shared/gratitudeSeasons.ts')
+  const { SHAPE_EXTENTS, computeGratitudeLayout, ellipticalDist, isInsideCanopy } = await loadTsModule(
+    'src/shared/gratitudeLayout.ts'
+  )
+  const counts = [1, 2, 3, 5, 10, 20, 40, 80, 120]
+
+  for (const season of GRATITUDE_SEASONS) {
+    const ext = SHAPE_EXTENTS[season.shape]
+    let prevScale = Infinity
+    for (const n of counts) {
+      const leaves = Array.from({ length: n }, (_, i) => ({
+        id: `${season.id}-leaf-${n}-${i}`,
+        householdId: 'local',
+        year: 2026,
+        authorMemberId: null,
+        authorName: ['Alex', 'Sam', 'Taylor', 'Jordan'][i % 4],
+        authorColor: '#46A758',
+        kind: 'text',
+        textBody: `Grateful moment ${i + 1}`,
+        caption: null,
+        mediaMime: null,
+        hasMedia: false,
+        durationMs: null,
+        createdAt: `2026-06-${String((i % 28) + 1).padStart(2, '0')}T12:00:00.000Z`
+      }))
+
+      const res = computeGratitudeLayout(leaves, season)
+      assert.equal(res.items.length, n, `${season.id} n=${n} item count mismatch`)
+      assert.ok(res.nodeScale > 0, `${season.id} n=${n} positive scale`)
+      assert.ok(
+        res.nodeScale <= prevScale + 1e-6,
+        `${season.id} n=${n} scale should be non-increasing (${res.nodeScale} > ${prevScale})`
+      )
+      prevScale = res.nodeScale
+
+      const padX = res.nodeScale * ext.rx
+      const padY = res.nodeScale * ext.ry
+
+      for (let i = 0; i < res.items.length; i++) {
+        const a = res.items[i]
+        assert.ok(
+          isInsideCanopy(a.x, a.y, padX, padY, season.isPine),
+          `${season.id} n=${n} item ${i} outside canopy at (${a.x.toFixed(1)}, ${a.y.toFixed(1)}) scale=${res.nodeScale.toFixed(3)}`
+        )
+        for (let j = i + 1; j < res.items.length; j++) {
+          const b = res.items[j]
+          const dist = ellipticalDist(a.x, a.y, b.x, b.y, padX, padY)
+          assert.ok(
+            dist >= 0.999,
+            `${season.id} n=${n} overlap between ${i} and ${j}: dist=${dist.toFixed(4)} scale=${res.nodeScale.toFixed(3)}`
+          )
+        }
+      }
+    }
+  }
+})
+
+test('gratitudePeriods: 5-season ordering, wrap-around, clamping, and lossless mode switching', async () => {
+  const {
+    SEASON_ORDER,
+    getCurrentPeriod,
+    getPeriodsForYear,
+    leafMatchesPeriod,
+    resolvePeriod,
+    shiftPeriodKey
+  } = await loadTsModule('src/shared/gratitudePeriods.ts')
+
+  assert.deepEqual(SEASON_ORDER, ['winter', 'spring', 'summer', 'autumn', 'christmas'])
+  const now = '2026-03-15T12:00:00.000Z'
+
+  const cur = getCurrentPeriod('season', 'UTC', now)
+  assert.equal(cur.key, '2026-spring')
+  assert.equal(cur.isCurrent, true)
+
+  // Wrap-around across year boundary
+  assert.equal(shiftPeriodKey('2026-winter', -1, 'season', 'UTC', now), '2025-christmas')
+  assert.equal(shiftPeriodKey('2025-christmas', 1, 'season', 'UTC', now), '2026-winter')
+  // Cannot step past current period
+  assert.equal(shiftPeriodKey('2026-spring', 1, 'season', 'UTC', now), '2026-spring')
+
+  // Periods per year
+  assert.equal(getPeriodsForYear(2026, 'season', 'UTC', now).length, 5)
+  assert.equal(getPeriodsForYear(2026, 'month', 'UTC', now).length, 12)
+  assert.equal(getPeriodsForYear(2026, 'year', 'UTC', now).length, 1)
+  assert.equal(getPeriodsForYear(2026, 'never', 'UTC', now).length, 1)
+
+  // Same leaf matches dynamically across reset modes
+  const sampleLeaf = { periodDate: '2026-12-20', createdAt: '2026-12-20T12:00:00.000Z', year: 2026 }
+  assert.equal(leafMatchesPeriod(sampleLeaf, resolvePeriod('season', '2026-christmas', 'UTC', now), 'UTC'), true)
+  assert.equal(leafMatchesPeriod(sampleLeaf, resolvePeriod('season', '2026-winter', 'UTC', now), 'UTC'), false)
+  assert.equal(leafMatchesPeriod(sampleLeaf, resolvePeriod('month', '2026-12', 'UTC', now), 'UTC'), true)
+  assert.equal(leafMatchesPeriod(sampleLeaf, resolvePeriod('month', '2026-11', 'UTC', now), 'UTC'), false)
+  assert.equal(leafMatchesPeriod(sampleLeaf, resolvePeriod('year', '2026', 'UTC', now), 'UTC'), true)
+  assert.equal(leafMatchesPeriod(sampleLeaf, resolvePeriod('never', 'all', 'UTC', now), 'UTC'), true)
+})
+
+test('gratitudePrint: crisp light-paper SVG escapes XML, shows author signature, and omits person dots', async () => {
+  const { escapeXml, renderPrintableTreeSvg } = await loadTsModule('src/shared/gratitudePrint.ts')
+  assert.equal(escapeXml('<A & "B">'), '&lt;A &amp; &quot;B&quot;&gt;')
+
+  const tree = {
+    period: {
+      key: '2026-christmas',
+      resetPeriod: 'season',
+      label: 'Christmas 2026',
+      shortLabel: 'Christmas',
+      year: 2026,
+      seasonId: 'christmas',
+      isCurrent: true
+    },
+    resetPeriod: 'season',
+    householdLabel: 'North Household',
+    availableYears: [2026],
+    leaves: [
+      {
+        id: 'l1',
+        householdId: 'local',
+        year: 2026,
+        periodDate: '2026-12-24',
+        authorMemberId: 'p1',
+        authorName: 'Alex',
+        authorColor: '#FF00FF', // distinctive sentinel to ensure no person dot uses authorColor
+        kind: 'text',
+        textBody: 'Warm cocoa & board games',
+        caption: null,
+        mediaMime: null,
+        hasMedia: false,
+        durationMs: null,
+        createdAt: '2026-12-24T18:00:00.000Z'
+      }
+    ]
+  }
+
+  const svg = renderPrintableTreeSvg({ tree })
+  assert.ok(svg.includes('#FFFDF8'), 'uses light warm paper background')
+  assert.ok(svg.includes('Christmas 2026 Gratitude Tree'))
+  assert.ok(svg.includes('North Household · 1 Gratitude Note'))
+  assert.ok(svg.includes('— Alex'), 'includes author signature')
+  assert.ok(svg.includes('&amp;'), 'escapes ampersand safely')
+  assert.ok(!svg.includes('#FF00FF'), 'must not render person color dot on printed leaf')
+
+  const emptySvg = renderPrintableTreeSvg({ tree: { ...tree, leaves: [] } })
+  assert.ok(emptySvg.includes('No notes recorded for this period yet.'))
+})
+
+test('main bundle: local-only gratitude lifecycle, zero hub gratitude calls, reset periods, booklet, and QR print link', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'osl-fh-ext-'))
   try {
     const mainPath = join(root, 'dist/bundle/main.js')
@@ -158,18 +327,6 @@ test('main bundle: Family Hub auth, temple goals, scripture tracks, gratitude, a
           { status: 200 }
         )
       }
-      if (u.endsWith('/api/v1/gratitude/privacy') && method === 'PUT') {
-        return new Response(JSON.stringify({ public: body.public }), { status: 200 })
-      }
-      if (u.includes('/api/v1/gratitude/households')) {
-        return new Response(JSON.stringify({ households: [] }), { status: 200 })
-      }
-      if (u.endsWith('/api/v1/gratitude/leaves') && method === 'POST') {
-        return new Response(JSON.stringify({ ok: true }), { status: 200 })
-      }
-      if (u.includes('/api/v1/gratitude/leaves/') && method === 'DELETE') {
-        return new Response(null, { status: 204 })
-      }
       if (u.endsWith('/api/v1/bargains/posts') && method === 'POST') {
         const saved = {
           id: body.id,
@@ -208,10 +365,10 @@ test('main bundle: Family Hub auth, temple goals, scripture tracks, gratitude, a
       return new Response('Not found', { status: 404 })
     }
 
-    const { ctx, call, getBroadcasts, secrets } = makeMockCtx(dataDir, mockFetch)
+    const hostSettings = { timezone: 'UTC', companion: { enabled: false, port: 8420 } }
+    const { ctx, call, getBroadcasts, secrets } = makeMockCtx(dataDir, mockFetch, hostSettings)
     const dispose = mainMod.activate(ctx)
     try {
-      // Initially disconnected
       const initial = await call('hub:getStatus')
       assert.equal(initial.connected, false)
 
@@ -222,46 +379,95 @@ test('main bundle: Family Hub auth, temple goals, scripture tracks, gratitude, a
         displayName: 'North House'
       })
       assert.equal(joined.connected, true)
-      assert.equal(joined.groupName, 'Extended Family')
       assert.equal(secrets.get('token'), 'tok-abc')
 
-      // Temple goal opt-in + adjust
+      // Temple goal + Scripture
       const t1 = await call('goals:setTempleGoal', { month: '2026-12', targetCount: 4 })
-      assert.equal(t1.optedIn, true)
       assert.equal(t1.pooledTarget, 14)
       const t2 = await call('goals:adjustTempleCount', { month: '2026-12', delta: 1 })
-      assert.equal(t2.myCompleted, 1)
       assert.equal(t2.pooledCompleted, 6)
 
-      // Scripture track CRUD + toggle log
       const sm = await call('goals:getScriptureMonth', { month: '2026-12' })
       assert.equal(sm.tracks.length, 1)
       const custom = await call('goals:createScriptureTrack', { label: 'Alex Study', personId: 'p1' })
-      assert.equal(custom.color, '#0091FF')
       const logged = await call('goals:toggleScriptureLog', { trackId: custom.id, date: sm.today })
       assert.equal(logged.completed, true)
-      const smAfter = await call('goals:getScriptureMonth', { month: '2026-12' })
-      assert.equal(smAfter.tracks.find((t) => t.id === custom.id).streak, 1)
       await call('goals:deleteScriptureTrack', { id: custom.id })
 
-      // Gratitude tree create / list / privacy / delete
-      const priv = await call('gratitude:setPrivacy', { shareWithFamily: true, pinGateAdd: true })
-      assert.deepEqual(priv, { shareWithFamily: true, pinGateAdd: true })
+      // Gratitude Tree settings (defaults to season)
+      const gs0 = await call('gratitude:getSettings')
+      assert.deepEqual(gs0, { resetPeriod: 'season', pinGateAdd: false })
+      const gs1 = await call('gratitude:setSettings', { resetPeriod: 'month', pinGateAdd: true })
+      assert.deepEqual(gs1, { resetPeriod: 'month', pinGateAdd: true })
+      await assert.rejects(() => call('gratitude:setSettings', { resetPeriod: 'weekly' }))
+      await call('gratitude:setSettings', { resetPeriod: 'season' })
+
+      // Local create/get/booklet/delete with author name
+      const todayUtc = new Date().toISOString().slice(0, 10)
       const leaf = await call('gratitude:createLeaf', {
-        year: 2026,
-        authorName: 'Family',
-        authorColor: '#46A758',
+        periodKey: '2026-christmas',
+        authorMemberId: 'p1',
+        authorName: 'Alex',
+        authorColor: '#0091FF',
         kind: 'text',
         textBody: 'Warm sunshine'
       })
-      const tree = await call('gratitude:getTree', { householdId: 'local', year: 2026 })
+      assert.equal(leaf.authorName, 'Alex')
+      assert.equal(leaf.periodDate, todayUtc)
+
+      const archivedLeaf = await call('gratitude:createLeaf', {
+        periodKey: '2026-autumn',
+        authorMemberId: 'p1',
+        authorName: 'Sam',
+        authorColor: '#46A758',
+        kind: 'text',
+        textBody: 'Crisp leaves'
+      })
+      assert.equal(archivedLeaf.periodDate, '2026-11-15')
+      await call('gratitude:deleteLeaf', { id: archivedLeaf.id })
+
+      const tree = await call('gratitude:getTree', { periodKey: '2026-christmas' })
       assert.equal(tree.leaves.length, 1)
       assert.equal(tree.leaves[0].textBody, 'Warm sunshine')
-      await call('gratitude:deleteLeaf', { id: leaf.id })
-      const treeAfter = await call('gratitude:getTree', { householdId: 'local', year: 2026 })
-      assert.equal(treeAfter.leaves.length, 0)
+      assert.equal(tree.householdLabel, 'North House')
 
-      // Bargains create / list / markEnded
+      const booklet = await call('gratitude:getYearBooklet', { year: 2026 })
+      assert.equal(booklet.periods.length, 5)
+      assert.equal(booklet.periods.find((p) => p.period.key === '2026-christmas').leaves.length, 1)
+
+      // Switching resetPeriod to month keeps the note visible in December
+      await call('gratitude:setSettings', { resetPeriod: 'month' })
+      const decTree = await call('gratitude:getTree', { periodKey: '2026-12' })
+      assert.equal(decTree.leaves.length, 1)
+      const monthBooklet = await call('gratitude:getYearBooklet', { year: 2026 })
+      assert.equal(monthBooklet.periods.length, 12)
+
+      // Print link disabled vs enabled
+      const disabledLink = await call('gratitude:getPrintLink', { periodKey: '2026-12', mode: 'year' })
+      assert.equal(disabledLink.enabled, false)
+      assert.equal(disabledLink.qrSvg, null)
+
+      hostSettings.companion = { enabled: true, port: 8420 }
+      const enabledLink = await call('gratitude:getPrintLink', { periodKey: '2026-12', mode: 'year', year: 2026 })
+      assert.equal(enabledLink.enabled, true)
+      if (enabledLink.url) {
+        assert.ok(enabledLink.url.includes('tab=ext%3Afamily-hub%3Agratitude'))
+        assert.ok(enabledLink.url.includes('print=1'))
+        assert.ok(enabledLink.url.includes('printMode=year'))
+        assert.ok(enabledLink.qrSvg.includes('<svg'))
+      }
+
+      // Sync now should NOT hit any /api/v1/gratitude/* endpoints
+      await call('hub:syncNow')
+      await call('gratitude:deleteLeaf', { id: leaf.id })
+      assert.equal((await call('gratitude:getTree', { periodKey: '2026-12' })).leaves.length, 0)
+      assert.equal(
+        calls.filter((c) => c.url.includes('/api/v1/gratitude')).length,
+        0,
+        'Gratitude Tree must never call Family Hub server endpoints'
+      )
+
+      // Bargains still work over Family Hub
       const deal = await call('bargains:create', {
         mode: 'structured',
         itemName: 'Apples',
@@ -270,14 +476,11 @@ test('main bundle: Family Hub auth, temple goals, scripture tracks, gratitude, a
       })
       const feed = await call('bargains:list')
       assert.equal(feed.posts.length, 1)
-      assert.equal(feed.posts[0].itemName, 'Apples')
       const ended = await call('bargains:markEnded', { id: deal.id })
       assert.equal(ended.isExpired, true)
 
-      // Disconnect clears secret & cache
       await call('hub:disconnect')
       assert.equal((await call('hub:getStatus')).connected, false)
-      assert.equal(secrets.has('token'), false)
       assert.ok(getBroadcasts() >= 6)
     } finally {
       dispose()

@@ -1,4 +1,4 @@
-import type { BargainCreateInput, BargainUpdateInput, GratitudeCreateInput, GratitudePrivacyDto } from './shared/types'
+import type { BargainCreateInput, BargainUpdateInput, GratitudeCreateInput, GratitudeSettingsDto } from './shared/types'
 import { createBargainsModule } from './main/bargains'
 import { createFamilyHubClient, type ExtensionMainContext } from './main/familyHubClient'
 import { createGoalsModule } from './main/goals'
@@ -18,7 +18,7 @@ export function activate(ctx: ExtensionMainContext): () => void {
     getPeople: () => ctx.people.list(),
     getTimezone
   })
-  const gratitude = createGratitudeModule({ ctx, store, hub, getTimezone })
+  const gratitude = createGratitudeModule({ ctx, store, getTimezone })
   const bargains = createBargainsModule({ ctx, store, hub })
 
   async function syncAll(): Promise<{ changed: boolean }> {
@@ -27,7 +27,6 @@ export function activate(ctx: ExtensionMainContext): () => void {
     try {
       const results = await Promise.allSettled([
         goals.syncCurrentMonth(),
-        gratitude.sync(),
         bargains.sync()
       ])
       for (const r of results) {
@@ -153,21 +152,31 @@ export function activate(ctx: ExtensionMainContext): () => void {
     { companion: true }
   )
 
-  // Gratitude Tree
+  // Gratitude Tree (100% local-only)
+  ctx.ipc.handle('gratitude:getSettings', () => gratitude.getSettings(), { companion: true })
   ctx.ipc.handle(
-    'gratitude:listHouseholds',
-    (payload) => gratitude.listHouseholds((payload as { year: number }).year),
+    'gratitude:setSettings',
+    (payload) => {
+      const res = gratitude.setSettings((payload ?? {}) as Partial<GratitudeSettingsDto>)
+      ctx.broadcast()
+      return res
+    },
     { companion: true }
   )
   ctx.ipc.handle(
     'gratitude:getTree',
-    (payload) => gratitude.getTree(payload as { householdId?: string | null; year: number }),
+    (payload) => gratitude.getTree((payload ?? {}) as { periodKey?: string | null }),
+    { companion: true }
+  )
+  ctx.ipc.handle(
+    'gratitude:getYearBooklet',
+    (payload) => gratitude.getYearBooklet((payload ?? {}) as { year: number }),
     { companion: true }
   )
   ctx.ipc.handle(
     'gratitude:createLeaf',
-    async (payload) => {
-      const res = await gratitude.createLeaf(payload as GratitudeCreateInput)
+    (payload) => {
+      const res = gratitude.createLeaf(payload as GratitudeCreateInput)
       ctx.broadcast()
       return res
     },
@@ -175,8 +184,8 @@ export function activate(ctx: ExtensionMainContext): () => void {
   )
   ctx.ipc.handle(
     'gratitude:deleteLeaf',
-    async (payload) => {
-      await gratitude.deleteLeaf((payload as { id: string }).id)
+    (payload) => {
+      gratitude.deleteLeaf((payload as { id: string }).id)
       ctx.broadcast()
       return { ok: true }
     },
@@ -187,14 +196,12 @@ export function activate(ctx: ExtensionMainContext): () => void {
     (payload) => gratitude.getMedia((payload as { leafId: string }).leafId),
     { companion: true }
   )
-  ctx.ipc.handle('gratitude:getPrivacy', () => gratitude.getPrivacy(), { companion: true })
   ctx.ipc.handle(
-    'gratitude:setPrivacy',
-    async (payload) => {
-      const res = await gratitude.setPrivacy(payload as Partial<GratitudePrivacyDto>)
-      ctx.broadcast()
-      return res
-    },
+    'gratitude:getPrintLink',
+    (payload) =>
+      gratitude.getPrintLink(
+        (payload ?? {}) as { periodKey?: string; year?: number; mode?: 'period' | 'year' }
+      ),
     { companion: true }
   )
 

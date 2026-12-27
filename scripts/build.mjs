@@ -117,6 +117,7 @@ await esbuild.build({
   platform: 'node',
   format: 'cjs',
   target: 'node20',
+  nodePaths: [resolve(root, '../OpenSkyLight/node_modules')],
   minify: false
 })
 

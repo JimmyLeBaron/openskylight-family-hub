@@ -1,22 +1,59 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
 import { join, resolve, sep } from 'node:path'
+import QRCode from 'qrcode'
 import { currentYear } from '../shared/dates'
+import {
+  anchorDateForPeriod,
+  effectiveLeafDate,
+  getCurrentPeriod,
+  getPeriodsForYear,
+  isValidResetPeriod,
+  leafMatchesPeriod,
+  resolvePeriod,
+  seasonIdForTree
+} from '../shared/gratitudePeriods'
 import type {
   GratitudeCreateInput,
-  GratitudeHouseholdDto,
   GratitudeLeafDto,
-  GratitudePrivacyDto,
-  GratitudeTreeDto
+  GratitudePrintLinkDto,
+  GratitudeResetPeriod,
+  GratitudeSettingsDto,
+  GratitudeTreeDto,
+  GratitudeYearBookletDto
 } from '../shared/types'
-import type { ExtensionMainContext, FamilyHubClient } from './familyHubClient'
+import type { ExtensionMainContext } from './familyHubClient'
 import type { FamilyHubStore, GratitudeLeafRow } from './store'
 
 const MAX_MEDIA_BYTES = 1_572_864
 const MAX_VOICE_DURATION_MS = 31_000
 const LOCAL_HOUSEHOLD_ID = 'local'
-const KEY_SHARE = 'gratitudeShare'
+const KEY_RESET_PERIOD = 'gratitudeResetPeriod'
 const KEY_PIN_GATE_ADD = 'gratitudePinGateAdd'
+
+const VIRTUAL_NAME =
+  /(vEthernet|WSL|Hyper-V|VirtualBox|VMware|vmnet|Tailscale|ZeroTier|Loopback|docker|veth|^br-|^virbr|^tun|^wg|^zt)/i
+
+function isRfc1918(ip: string): boolean {
+  return ip.startsWith('10.') || ip.startsWith('192.168.') || /^172\.(1[6-9]|2\d|3[01])\./.test(ip)
+}
+
+function pickLanAddresses(ifaces: NodeJS.Dict<os.NetworkInterfaceInfo[]> = os.networkInterfaces()): string[] {
+  const candidates: { ip: string; score: number }[] = []
+  for (const [name, infos] of Object.entries(ifaces)) {
+    for (const info of infos ?? []) {
+      if (info.family !== 'IPv4' || info.internal) continue
+      if (info.address.startsWith('169.254.')) continue
+      let score = 0
+      if (isRfc1918(info.address)) score += 2
+      if (!VIRTUAL_NAME.test(name)) score += 1
+      candidates.push({ ip: info.address, score })
+    }
+  }
+  candidates.sort((a, b) => b.score - a.score)
+  return [...new Set(candidates.map((c) => c.ip))]
+}
 
 const MIME_EXT: Record<string, string> = {
   'image/png': 'png',
@@ -49,8 +86,9 @@ function parseDataUrl(dataUrl: string): { mimeType: string; buffer: Buffer; ext:
 function rowToDto(row: GratitudeLeafRow): GratitudeLeafDto {
   return {
     id: row.id,
-    householdId: row.householdId,
+    householdId: LOCAL_HOUSEHOLD_ID,
     year: row.year,
+    periodDate: row.periodDate ?? null,
     authorMemberId: row.authorMemberId ?? null,
     authorName: row.authorName,
     authorColor: row.authorColor,
@@ -58,54 +96,18 @@ function rowToDto(row: GratitudeLeafRow): GratitudeLeafDto {
     textBody: row.textBody ?? null,
     caption: row.caption ?? null,
     mediaMime: row.mediaMime ?? null,
-    hasMedia: Boolean(row.mediaFile || (row.syncStatus === 'remote' && row.mediaMime)),
+    hasMedia: Boolean(row.mediaFile),
     durationMs: row.durationMs ?? null,
     createdAt: row.createdAt
   }
 }
 
-interface RemoteHouseholdsApi {
-  households: {
-    household_id: string
-    display_name: string
-    is_self: boolean
-    is_public: boolean
-    leaf_count: number
-  }[]
-}
-
-interface RemoteLeafApi {
-  id: string
-  household_id: string
-  year: number
-  author_member_id: string | null
-  author_name: string
-  author_color: string
-  kind: 'text' | 'drawing' | 'voice'
-  text_body: string | null
-  caption: string | null
-  media_mime: string | null
-  has_media: boolean
-  duration_ms: number | null
-  created_at: string
-}
-
-interface RemoteTreeApi {
-  household_id: string
-  display_name: string
-  year: number
-  is_self: boolean
-  years: number[]
-  leaves: RemoteLeafApi[]
-}
-
 export function createGratitudeModule(deps: {
   ctx: ExtensionMainContext
   store: FamilyHubStore
-  hub: FamilyHubClient
   getTimezone: () => string | undefined
 }) {
-  const { ctx, store, hub, getTimezone } = deps
+  const { ctx, store, getTimezone } = deps
 
   function ensureMediaDir(): void {
     mkdirSync(store.mediaDir, { recursive: true })
@@ -128,230 +130,94 @@ export function createGratitudeModule(deps: {
     }
   }
 
-  function getPrivacy(): GratitudePrivacyDto {
+  function getResetPeriod(): GratitudeResetPeriod {
+    const raw = ctx.settings.get<string>(KEY_RESET_PERIOD, 'season')
+    return isValidResetPeriod(raw) ? raw : 'season'
+  }
+
+  function getSettings(): GratitudeSettingsDto {
     return {
-      shareWithFamily: ctx.settings.get<boolean>(KEY_SHARE, true) !== false,
+      resetPeriod: getResetPeriod(),
       pinGateAdd: ctx.settings.get<boolean>(KEY_PIN_GATE_ADD, false) === true
     }
   }
 
-  async function setPrivacy(patch: Partial<GratitudePrivacyDto>): Promise<GratitudePrivacyDto> {
-    if (typeof patch.shareWithFamily === 'boolean') {
-      ctx.settings.set(KEY_SHARE, patch.shareWithFamily)
+  function setSettings(patch: Partial<GratitudeSettingsDto>): GratitudeSettingsDto {
+    if (patch?.resetPeriod !== undefined) {
+      if (!isValidResetPeriod(patch.resetPeriod)) {
+        throw new Error('Reset period must be season, month, year, or never')
+      }
+      ctx.settings.set(KEY_RESET_PERIOD, patch.resetPeriod)
     }
-    if (typeof patch.pinGateAdd === 'boolean') {
+    if (typeof patch?.pinGateAdd === 'boolean') {
       ctx.settings.set(KEY_PIN_GATE_ADD, patch.pinGateAdd)
     }
-    const next = getPrivacy()
-    if (typeof patch.shareWithFamily === 'boolean' && hub.getCredentials()) {
-      try {
-        await hub.request('/api/v1/gratitude/privacy', {
-          method: 'PUT',
-          body: JSON.stringify({ public: next.shareWithFamily })
-        })
-      } catch (err) {
-        hub.markSyncResult(false, err instanceof Error ? err.message : 'Unable to sync gratitude privacy')
-      }
-    }
-    return next
+    return getSettings()
   }
 
-  function localLeafCount(year: number): number {
-    return store.data.gratitudeLeaves.filter(
-      (r) => r.householdId === LOCAL_HOUSEHOLD_ID && r.year === year && !r.deletedAt
-    ).length
+  function householdLabel(): string {
+    const configured = ctx.settings.get<string | null>('displayName', null)?.trim()
+    return configured || 'Our Family'
   }
 
-  function localDisplayName(): string {
-    return hub.getStatus().displayName?.trim() || 'Our Family'
+  function localRows(): GratitudeLeafRow[] {
+    return store.data.gratitudeLeaves
+      .filter((r) => r.householdId === LOCAL_HOUSEHOLD_ID && !r.deletedAt)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
   }
 
-  function getLocalYears(): number[] {
-    const set = new Set<number>([currentYear(getTimezone())])
-    for (const r of store.data.gratitudeLeaves) {
-      if (r.householdId === LOCAL_HOUSEHOLD_ID && !r.deletedAt) set.add(r.year)
+  function getAvailableYears(rows: readonly GratitudeLeafRow[], tz?: string): number[] {
+    const set = new Set<number>([currentYear(tz)])
+    for (const r of rows) {
+      set.add(effectiveLeafDate(r, tz).year)
     }
     return Array.from(set).sort((a, b) => b - a)
   }
 
-  function readCachedRemoteHouseholds(): GratitudeHouseholdDto[] {
-    return store.data.gratitudeRemoteHouseholds
-      .filter((r) => !r.isSelf)
-      .map((r) => ({
-        householdId: r.householdId,
-        displayName: r.displayName,
-        isSelf: false,
-        leafCount: r.leafCount
-      }))
-      .sort((a, b) => a.displayName.localeCompare(b.displayName))
-  }
-
-  async function refreshRemoteHouseholds(year: number): Promise<boolean> {
-    if (!hub.getCredentials()) return false
-    const api = await hub.request<RemoteHouseholdsApi>(`/api/v1/gratitude/households?year=${year}`)
-    const now = new Date().toISOString()
-    const before = readCachedRemoteHouseholds()
-    store.data.gratitudeRemoteHouseholds = api.households.map((hh) => ({
-      householdId: hh.household_id,
-      displayName: hh.display_name,
-      isSelf: hh.is_self,
-      leafCount: hh.leaf_count,
-      syncedAt: now
-    }))
-    store.save()
-    const after = readCachedRemoteHouseholds()
-    return JSON.stringify(before) !== JSON.stringify(after)
-  }
-
-  async function listHouseholds(year: number): Promise<GratitudeHouseholdDto[]> {
-    const own: GratitudeHouseholdDto = {
-      householdId: LOCAL_HOUSEHOLD_ID,
-      displayName: localDisplayName(),
-      isSelf: true,
-      leafCount: localLeafCount(year)
+  function getTree(input?: { periodKey?: string | null }): GratitudeTreeDto {
+    const tz = getTimezone()
+    const resetPeriod = getResetPeriod()
+    const rows = localRows()
+    const period = resolvePeriod(resetPeriod, input?.periodKey, tz)
+    const filtered = rows.filter((r) => leafMatchesPeriod(r, period, tz))
+    const seasonId = seasonIdForTree(period, filtered, tz)
+    return {
+      period: { ...period, seasonId },
+      resetPeriod,
+      leaves: filtered.map(rowToDto),
+      availableYears: getAvailableYears(rows, tz),
+      householdLabel: householdLabel()
     }
-    if (!hub.getCredentials()) return [own]
-    try {
-      await refreshRemoteHouseholds(year)
-      hub.markSyncResult(true)
-    } catch (err) {
-      hub.markSyncResult(false, err instanceof Error ? err.message : 'Gratitude sync failed')
-    }
-    return [own, ...readCachedRemoteHouseholds()]
   }
 
-  async function getTree(input: { householdId?: string | null; year: number }): Promise<GratitudeTreeDto> {
-    const targetId = input.householdId?.trim() || LOCAL_HOUSEHOLD_ID
-    const creds = hub.getCredentials()
-    const isLocal = targetId === LOCAL_HOUSEHOLD_ID || (creds?.householdId && targetId === creds.householdId)
-
-    if (isLocal) {
-      const rows = store.data.gratitudeLeaves
-        .filter((r) => r.householdId === LOCAL_HOUSEHOLD_ID && r.year === input.year && !r.deletedAt)
-        .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-      const years = Array.from(new Set([...getLocalYears(), input.year])).sort((a, b) => b - a)
+  function getYearBooklet(input: { year: number }): GratitudeYearBookletDto {
+    const tz = getTimezone()
+    const resetPeriod = getResetPeriod()
+    const targetYear = Number.isInteger(input?.year) ? input.year : currentYear(tz)
+    const rows = localRows()
+    const availableYears = getAvailableYears(rows, tz)
+    const label = householdLabel()
+    const periods = getPeriodsForYear(targetYear, resetPeriod, tz).map((period) => {
+      const filtered = rows.filter((r) => leafMatchesPeriod(r, period, tz))
+      const seasonId = seasonIdForTree(period, filtered, tz)
       return {
-        householdId: LOCAL_HOUSEHOLD_ID,
-        displayName: localDisplayName(),
-        year: input.year,
-        isSelf: true,
-        years,
-        leaves: rows.map(rowToDto)
+        period: { ...period, seasonId },
+        resetPeriod,
+        leaves: filtered.map(rowToDto),
+        availableYears,
+        householdLabel: label
       }
-    }
-
-    try {
-      const api = await hub.request<RemoteTreeApi>(
-        `/api/v1/gratitude/trees/${encodeURIComponent(targetId)}?year=${input.year}`
-      )
-      const incomingIds = new Set(api.leaves.map((l) => l.id))
-      const existingById = new Map(store.data.gratitudeLeaves.map((r) => [r.id, r]))
-
-      for (const leaf of api.leaves) {
-        const prev = existingById.get(leaf.id)
-        if (prev) {
-          prev.authorName = leaf.author_name
-          prev.authorColor = leaf.author_color
-          prev.textBody = leaf.text_body
-          prev.caption = leaf.caption
-          prev.mediaMime = leaf.media_mime
-          prev.durationMs = leaf.duration_ms
-          prev.deletedAt = null
-          prev.syncStatus = 'remote'
-        } else {
-          store.data.gratitudeLeaves.push({
-            id: leaf.id,
-            householdId: targetId,
-            year: leaf.year,
-            authorMemberId: leaf.author_member_id,
-            authorName: leaf.author_name,
-            authorColor: leaf.author_color,
-            kind: leaf.kind,
-            textBody: leaf.text_body,
-            caption: leaf.caption,
-            mediaFile: null,
-            mediaMime: leaf.media_mime,
-            durationMs: leaf.duration_ms,
-            createdAt: leaf.created_at,
-            deletedAt: null,
-            syncStatus: 'remote'
-          })
-        }
-      }
-
-      store.data.gratitudeLeaves = store.data.gratitudeLeaves.filter((r) => {
-        if (r.householdId === targetId && r.year === input.year && !incomingIds.has(r.id)) {
-          safeUnlink(r.mediaFile)
-          return false
-        }
-        return true
-      })
-      store.save()
-
-      const cached = store.data.gratitudeLeaves
-        .filter((r) => r.householdId === targetId && r.year === input.year && !r.deletedAt)
-        .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-
-      hub.markSyncResult(true)
-      return {
-        householdId: api.household_id,
-        displayName: api.display_name,
-        year: api.year,
-        isSelf: false,
-        years: api.years,
-        leaves: cached.map(rowToDto)
-      }
-    } catch (err) {
-      hub.markSyncResult(false, err instanceof Error ? err.message : 'Unable to fetch remote tree')
-      const cached = store.data.gratitudeLeaves
-        .filter((r) => r.householdId === targetId && r.year === input.year && !r.deletedAt)
-        .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-      const hh = store.data.gratitudeRemoteHouseholds.find((h) => h.householdId === targetId)
-      if (cached.length > 0 || hh) {
-        return {
-          householdId: targetId,
-          displayName: hh?.displayName ?? 'Family Tree',
-          year: input.year,
-          isSelf: false,
-          years: Array.from(new Set([currentYear(getTimezone()), input.year])).sort((a, b) => b - a),
-          leaves: cached.map(rowToDto),
-          offline: true
-        }
-      }
-      throw err
-    }
-  }
-
-  async function pushLeaf(row: GratitudeLeafRow): Promise<void> {
-    let mediaBase64: string | null = null
-    if (row.mediaFile) {
-      const full = mediaPathFor(row.mediaFile)
-      if (!existsSync(full)) return
-      mediaBase64 = readFileSync(full).toString('base64')
-    }
-    await hub.request('/api/v1/gratitude/leaves', {
-      method: 'POST',
-      body: JSON.stringify({
-        id: row.id,
-        year: row.year,
-        author_member_id: row.authorMemberId,
-        author_name: row.authorName,
-        author_color: row.authorColor,
-        kind: row.kind,
-        text_body: row.textBody,
-        caption: row.caption,
-        media_base64: mediaBase64,
-        media_mime: row.mediaMime,
-        duration_ms: row.durationMs,
-        created_at: row.createdAt
-      })
     })
-    row.syncStatus = 'synced'
-    store.save()
+    return {
+      year: targetYear,
+      resetPeriod,
+      householdLabel: label,
+      periods
+    }
   }
 
-  async function createLeaf(input: GratitudeCreateInput): Promise<GratitudeLeafDto> {
-    const authorName = input.authorName.trim()
+  function createLeaf(input: GratitudeCreateInput): GratitudeLeafDto {
+    const authorName = (input.authorName ?? '').trim()
     if (!authorName) throw new Error('Author name is required')
     const textBody = input.textBody?.trim() || null
     const caption = input.caption?.trim() || null
@@ -363,6 +229,14 @@ export function createGratitudeModule(deps: {
     if (input.kind === 'voice' && (input.durationMs ?? 0) > MAX_VOICE_DURATION_MS) {
       throw new Error('Voice recordings are capped at 30 seconds')
     }
+
+    const tz = getTimezone()
+    const resetPeriod = getResetPeriod()
+    const period = input.periodKey
+      ? resolvePeriod(resetPeriod, input.periodKey, tz)
+      : getCurrentPeriod(resetPeriod, tz)
+    const periodDate = anchorDateForPeriod(period, tz)
+    const year = Number(periodDate.slice(0, 4))
 
     const id = randomUUID()
     let mediaFile: string | null = null
@@ -379,10 +253,11 @@ export function createGratitudeModule(deps: {
     const row: GratitudeLeafRow = {
       id,
       householdId: LOCAL_HOUSEHOLD_ID,
-      year: input.year,
+      year,
+      periodDate,
       authorMemberId: input.authorMemberId ?? null,
       authorName,
-      authorColor: input.authorColor,
+      authorColor: input.authorColor || '#46A758',
       kind: input.kind,
       textBody: input.kind === 'text' ? textBody : null,
       caption: input.kind !== 'text' ? caption : null,
@@ -391,152 +266,81 @@ export function createGratitudeModule(deps: {
       durationMs: input.kind === 'voice' ? (input.durationMs ?? null) : null,
       createdAt: new Date().toISOString(),
       deletedAt: null,
-      syncStatus: 'pending'
+      syncStatus: 'synced'
     }
     store.data.gratitudeLeaves.push(row)
     store.save()
-
-    if (hub.getCredentials() && getPrivacy().shareWithFamily) {
-      try {
-        await pushLeaf(row)
-        hub.markSyncResult(true)
-      } catch (err) {
-        hub.markSyncResult(false, err instanceof Error ? err.message : 'Unable to upload leaf')
-      }
-    }
-
     return rowToDto(row)
   }
 
-  async function deleteLeaf(id: string): Promise<void> {
+  function deleteLeaf(id: string): void {
     const row = store.data.gratitudeLeaves.find((r) => r.id === id)
     if (!row) throw new Error('Leaf not found')
     if (row.householdId !== LOCAL_HOUSEHOLD_ID) {
       throw new Error('Only your own household leaves can be deleted')
     }
-
     safeUnlink(row.mediaFile)
-    row.deletedAt = new Date().toISOString()
-    row.mediaFile = null
-    row.syncStatus = 'pending_delete'
+    store.data.gratitudeLeaves = store.data.gratitudeLeaves.filter((r) => r.id !== id)
     store.save()
-
-    const creds = hub.getCredentials()
-    if (creds) {
-      try {
-        const res = await ctx.fetch(`${creds.serverUrl}/api/v1/gratitude/leaves/${encodeURIComponent(id)}`, {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${creds.token}` }
-        })
-        if (res.ok || res.status === 404) {
-          store.data.gratitudeLeaves = store.data.gratitudeLeaves.filter((r) => r.id !== id)
-          store.save()
-          hub.markSyncResult(true)
-        }
-      } catch (err) {
-        hub.markSyncResult(false, err instanceof Error ? err.message : 'Delete sync pending')
-      }
-    }
   }
 
-  async function getMedia(leafId: string): Promise<{ mimeType: string; dataUrl: string }> {
-    const row = store.data.gratitudeLeaves.find((r) => r.id === leafId && !r.deletedAt)
-    if (!row) throw new Error('Media not found')
-
-    if (row.mediaFile) {
-      const full = mediaPathFor(row.mediaFile)
-      if (existsSync(full)) {
-        const buf = readFileSync(full)
-        const mimeType = row.mediaMime || 'application/octet-stream'
-        return { mimeType, dataUrl: `data:${mimeType};base64,${buf.toString('base64')}` }
-      }
-    }
-
-    const creds = hub.getCredentials()
-    if (!creds) throw new Error('Media file unavailable offline')
-
-    const res = await ctx.fetch(`${creds.serverUrl}/api/v1/gratitude/leaves/${encodeURIComponent(leafId)}/media`, {
-      headers: { Authorization: `Bearer ${creds.token}` }
-    })
-    if (!res.ok) throw new Error('Could not load media')
-
-    const mimeType = normalizeMime(res.headers.get('content-type') || row.mediaMime || 'application/octet-stream')
-    const ext = MIME_EXT[mimeType] ?? 'bin'
-    const buffer = Buffer.from(await res.arrayBuffer())
-    ensureMediaDir()
-    const fileName = `${leafId}.${ext}`
-    writeFileSync(mediaPathFor(fileName), buffer)
-    row.mediaFile = fileName
-    row.mediaMime = mimeType
-    store.save()
-    return { mimeType, dataUrl: `data:${mimeType};base64,${buffer.toString('base64')}` }
+  function getMedia(leafId: string): { mimeType: string; dataUrl: string } {
+    const row = store.data.gratitudeLeaves.find(
+      (r) => r.id === leafId && r.householdId === LOCAL_HOUSEHOLD_ID && !r.deletedAt
+    )
+    if (!row || !row.mediaFile) throw new Error('Media not found')
+    const full = mediaPathFor(row.mediaFile)
+    if (!existsSync(full)) throw new Error('Media file unavailable')
+    const buf = readFileSync(full)
+    const mimeType = row.mediaMime || 'application/octet-stream'
+    return { mimeType, dataUrl: `data:${mimeType};base64,${buf.toString('base64')}` }
   }
 
-  async function sync(): Promise<boolean> {
-    const creds = hub.getCredentials()
-    if (!creds) return false
-    let changed = false
-
-    const sharing = getPrivacy().shareWithFamily
-    try {
-      await hub.request('/api/v1/gratitude/privacy', {
-        method: 'PUT',
-        body: JSON.stringify({ public: sharing })
-      })
-    } catch {
-      // ignore transient error
+  async function getPrintLink(input?: {
+    periodKey?: string
+    year?: number
+    mode?: 'period' | 'year'
+  }): Promise<GratitudePrintLinkDto> {
+    const hostSettings = ctx.hostSettings.getAll() as { companion?: { enabled?: boolean; port?: number } }
+    const enabled = hostSettings?.companion?.enabled === true
+    const port = Number(hostSettings?.companion?.port) || 8420
+    if (!enabled) {
+      return { enabled: false, url: null, alternateUrls: [], qrSvg: null, port }
     }
 
-    const pendingDeletes = store.data.gratitudeLeaves.filter((r) => r.syncStatus === 'pending_delete')
-    for (const row of pendingDeletes) {
-      try {
-        const res = await ctx.fetch(`${creds.serverUrl}/api/v1/gratitude/leaves/${encodeURIComponent(row.id)}`, {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${creds.token}` }
-        })
-        if (res.ok || res.status === 404) {
-          store.data.gratitudeLeaves = store.data.gratitudeLeaves.filter((r) => r.id !== row.id)
-          store.save()
-          changed = true
-        }
-      } catch {
-        // retry later
-      }
+    const ips = pickLanAddresses()
+    if (ips.length === 0) {
+      return { enabled: true, url: null, alternateUrls: [], qrSvg: null, port }
     }
 
-    if (sharing) {
-      const pending = store.data.gratitudeLeaves.filter(
-        (r) => r.householdId === LOCAL_HOUSEHOLD_ID && r.syncStatus === 'pending' && !r.deletedAt
-      )
-      for (const row of pending) {
-        try {
-          await pushLeaf(row)
-          changed = true
-        } catch {
-          // retry later
-        }
-      }
-    }
+    const tz = getTimezone()
+    const resetPeriod = getResetPeriod()
+    const period = resolvePeriod(resetPeriod, input?.periodKey, tz)
+    const mode = input?.mode === 'year' ? 'year' : 'period'
+    const year = Number.isInteger(input?.year) ? input!.year! : period.year
 
-    try {
-      const hhChanged = await refreshRemoteHouseholds(currentYear(getTimezone()))
-      changed = changed || hhChanged
-      hub.markSyncResult(true)
-    } catch (err) {
-      hub.markSyncResult(false, err instanceof Error ? err.message : 'Gratitude sync failed')
-    }
+    const qs = new URLSearchParams({
+      tab: 'ext:family-hub:gratitude',
+      print: '1',
+      printMode: mode,
+      period: period.key,
+      year: String(year)
+    }).toString()
 
-    return changed
+    const url = `http://${ips[0]}:${port}/?${qs}`
+    const alternateUrls = ips.slice(1).map((ip) => `http://${ip}:${port}/?${qs}`)
+    const qrSvg = await QRCode.toString(url, { type: 'svg', margin: 1 })
+    return { enabled: true, url, alternateUrls, qrSvg, port }
   }
 
   return {
-    listHouseholds,
+    getSettings,
+    setSettings,
     getTree,
+    getYearBooklet,
     createLeaf,
     deleteLeaf,
     getMedia,
-    getPrivacy,
-    setPrivacy,
-    sync
+    getPrintLink
   }
 }

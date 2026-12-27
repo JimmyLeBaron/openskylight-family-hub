@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react'
 import { formatDateTimeShort } from '../shared/format'
-import type { FamilyHubStatusDto, GratitudePrivacyDto } from '../shared/types'
+import type { FamilyHubStatusDto, GratitudeResetPeriod, GratitudeSettingsDto } from '../shared/types'
 import { getSdk, useHubMutation, useHubQuery } from './sdk'
 
 export function SettingsPanel() {
   const sdk = getSdk()
-  const { BigButton, FieldLabel, OskInput, Toggle } = sdk.ui
+  const { BigButton, FieldLabel, OskInput, SegmentedControl, Toggle } = sdk.ui
   const { data: hub } = useHubQuery<FamilyHubStatusDto>('hub:getStatus')
-  const { data: privacy } = useHubQuery<GratitudePrivacyDto>('gratitude:getPrivacy')
+  const { data: gratitudeSettings } = useHubQuery<GratitudeSettingsDto>('gratitude:getSettings')
 
   const joinMut = useHubMutation<{ serverUrl: string; inviteCode: string; displayName: string }, FamilyHubStatusDto>(
     'hub:join'
@@ -15,7 +15,9 @@ export function SettingsPanel() {
   const nameMut = useHubMutation<{ displayName: string }, FamilyHubStatusDto>('hub:updateDisplayName')
   const disconnectMut = useHubMutation<void>('hub:disconnect')
   const syncMut = useHubMutation<void, { status: FamilyHubStatusDto; changed: boolean }>('hub:syncNow')
-  const privacyMut = useHubMutation<Partial<GratitudePrivacyDto>, GratitudePrivacyDto>('gratitude:setPrivacy')
+  const gratitudeSettingsMut = useHubMutation<Partial<GratitudeSettingsDto>, GratitudeSettingsDto>(
+    'gratitude:setSettings'
+  )
 
   const [serverUrl, setServerUrl] = useState('')
   const [inviteCode, setInviteCode] = useState('')
@@ -30,8 +32,8 @@ export function SettingsPanel() {
     }
   }, [hub?.serverUrl, hub?.displayName])
 
-  const shareWithFamily = privacy?.shareWithFamily ?? true
-  const pinGateAdd = privacy?.pinGateAdd ?? false
+  const resetPeriod: GratitudeResetPeriod = gratitudeSettings?.resetPeriod ?? 'season'
+  const pinGateAdd = gratitudeSettings?.pinGateAdd ?? false
 
   return (
     <div className="flex flex-col gap-5">
@@ -93,8 +95,8 @@ export function SettingsPanel() {
         ) : (
           <div className="flex flex-col gap-3">
             <p className="text-sm font-semibold text-ink-soft">
-              Connect once to share Temple attendance goals, Gratitude Trees, and Bargain Finds with extended family.
-              Scripture Study always works locally.
+              Connect once to share Temple attendance goals and Bargain Finds with extended family. Scripture Study and
+              your Gratitude Tree stay local on this display.
             </p>
             <div>
               <FieldLabel>Server URL</FieldLabel>
@@ -135,23 +137,33 @@ export function SettingsPanel() {
         )}
       </div>
 
-      {/* Gratitude Tree Privacy */}
+      {/* Gratitude Tree (Local-only) */}
       <div className="flex flex-col gap-3 rounded-2xl bg-paper-deep/50 p-4">
         <FieldLabel>Gratitude Tree</FieldLabel>
-        <div className="flex items-center justify-between gap-3 rounded-xl bg-card p-3">
-          <div className="min-w-0 flex-1">
-            <p className="text-base font-extrabold text-ink">Share tree with extended family</p>
+
+        <div className="flex flex-col gap-2.5 rounded-xl bg-card p-3.5">
+          <div>
+            <p className="text-base font-extrabold text-ink">Reset period</p>
             <p className="text-sm font-semibold text-ink-soft">
-              Allows other households in your Family Hub group to browse your tree (read-only).
+              Starts a fresh tree automatically each period while keeping past trees saved to browse and print. Default
+              is every season (Winter Jan–Feb, Spring Mar–May, Summer Jun–Aug, Autumn Sep–Nov, Christmas Dec).
             </p>
           </div>
-          <Toggle
-            checked={shareWithFamily}
-            label="Share tree with extended family"
-            onChange={(next) => privacyMut.mutate({ shareWithFamily: next })}
+          <SegmentedControl
+            value={resetPeriod}
+            onChange={(val) =>
+              gratitudeSettingsMut.mutate({ resetPeriod: val as GratitudeResetPeriod })
+            }
+            options={[
+              { value: 'season', label: 'Every season' },
+              { value: 'month', label: 'Every month' },
+              { value: 'year', label: 'Every year' },
+              { value: 'never', label: 'Never' }
+            ]}
           />
         </div>
-        <div className="flex items-center justify-between gap-3 rounded-xl bg-card p-3">
+
+        <div className="flex items-center justify-between gap-3 rounded-xl bg-card p-3.5">
           <div className="min-w-0 flex-1">
             <p className="text-base font-extrabold text-ink">Require parent PIN to add notes</p>
             <p className="text-sm font-semibold text-ink-soft">
@@ -161,7 +173,7 @@ export function SettingsPanel() {
           <Toggle
             checked={pinGateAdd}
             label="Require parent PIN to add notes"
-            onChange={(next) => privacyMut.mutate({ pinGateAdd: next })}
+            onChange={(next) => gratitudeSettingsMut.mutate({ pinGateAdd: next })}
           />
         </div>
       </div>

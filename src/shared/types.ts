@@ -1,3 +1,5 @@
+import type { GratitudeSeasonId } from './gratitudeSeasons'
+
 export type PersonRole = 'parent' | 'child'
 
 export interface PersonDto {
@@ -57,10 +59,13 @@ export interface ScriptureMonthDto {
 
 export type GratitudeLeafKind = 'text' | 'drawing' | 'voice'
 
+export type GratitudeResetPeriod = 'season' | 'month' | 'year' | 'never'
+
 export interface GratitudeLeafDto {
   id: string
   householdId: string
   year: number
+  periodDate?: string | null
   authorMemberId: string | null
   authorName: string
   authorColor: string
@@ -73,25 +78,42 @@ export interface GratitudeLeafDto {
   createdAt: string
 }
 
-export interface GratitudeHouseholdDto {
-  householdId: string
-  displayName: string
-  isSelf: boolean
-  leafCount: number
+export interface GratitudePeriodDto {
+  key: string
+  resetPeriod: GratitudeResetPeriod
+  label: string
+  shortLabel: string
+  year: number
+  seasonId: GratitudeSeasonId
+  isCurrent: boolean
 }
 
 export interface GratitudeTreeDto {
-  householdId: string
-  displayName: string
-  year: number
-  isSelf: boolean
-  years: number[]
+  period: GratitudePeriodDto
+  resetPeriod: GratitudeResetPeriod
   leaves: GratitudeLeafDto[]
-  offline?: boolean
+  availableYears: number[]
+  householdLabel: string
+}
+
+export interface GratitudeYearBookletDto {
+  year: number
+  resetPeriod: GratitudeResetPeriod
+  householdLabel: string
+  periods: GratitudeTreeDto[]
+}
+
+export interface GratitudePrintLinkDto {
+  enabled: boolean
+  url: string | null
+  alternateUrls: string[]
+  qrSvg: string | null
+  port: number
 }
 
 export interface GratitudeCreateInput {
-  year: number
+  periodKey?: string
+  year?: number
   authorMemberId?: string | null
   authorName: string
   authorColor: string
@@ -102,8 +124,8 @@ export interface GratitudeCreateInput {
   durationMs?: number | null
 }
 
-export interface GratitudePrivacyDto {
-  shareWithFamily: boolean
+export interface GratitudeSettingsDto {
+  resetPeriod: GratitudeResetPeriod
   pinGateAdd: boolean
 }
 

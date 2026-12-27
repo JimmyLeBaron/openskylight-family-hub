@@ -1,9 +1,9 @@
 # Family Hub Extension for OpenSkyLight
 
-Shared extended-family apps bundled as a single OpenSkyLight extension so your household connects to Family Hub once:
+Household and extended-family apps bundled as a single OpenSkyLight extension:
 
 - **Temple & Scripture Goals** — pooled monthly temple attendance circle grid plus local daily scripture study streaks.
-- **Gratitude Tree** — seasonal family gratitude tree with zoom/pan, text messages, and sibling household browsing.
+- **Gratitude Tree** — 100% local seasonal gratitude tree with author names, auto-sizing non-overlapping notes, customizable reset periods (default: every season), zoom/pan, and crisp PDF/PNG printouts via Phone Companion QR export.
 - **Bargain Finds** — shared grocery store deals with optional photos, coupon codes, and expiration tracking.
 
 ## Installation
@@ -11,7 +11,7 @@ Shared extended-family apps bundled as a single OpenSkyLight extension so your h
 Install directly from GitHub in OpenSkyLight:
 **Settings → Extensions → Install from GitHub** (`JimmyLeBaron/openskylight-family-hub`).
 
-Configure your Family Hub server URL, invite code, and household display name under **Settings → Extensions → Family Hub → Configure**.
+Configure your Family Hub server URL (for Temple Goals & Bargain Finds), household display name, and Gratitude Tree reset period under **Settings → Extensions → Family Hub → Configure**.
 
 ## Development
 
