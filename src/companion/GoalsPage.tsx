@@ -6,6 +6,7 @@ import {
   type FamilyHubStatusDto,
   type ScriptureMonthDto,
   type ScriptureTrackDto,
+  type SharedScriptureStreaksDto,
   type TempleMonthDto
 } from '../shared/types'
 import { getCompanionSdk, useCompMutation, useCompQuery } from './sdk'
@@ -98,12 +99,18 @@ export function GoalsPage() {
     month
   })
   const { data: allTracks = [] } = useCompQuery<ScriptureTrackDto[]>('goals:listScriptureTracks')
+  const { data: shared, isPending: sharedPending } = useCompQuery<SharedScriptureStreaksDto>(
+    'goals:getSharedScriptureStreaks'
+  )
   const { data: people = [] } = sdk.usePeople()
   const createTrackMut = useCompMutation<{ label: string; personId?: string | null; color?: string }>(
     'goals:createScriptureTrack'
   )
   const updateTrackMut = useCompMutation<{ id: string; active?: boolean }>('goals:updateScriptureTrack')
   const toggleLogMut = useCompMutation<{ trackId: string; date: string }>('goals:toggleScriptureLog')
+  const setSharedMut = useCompMutation<{ trackId: string | null }, SharedScriptureStreaksDto>(
+    'goals:setSharedScriptureTrack'
+  )
 
   const [optInDraft, setOptInDraft] = useState(2)
   const [editingGoal, setEditingGoal] = useState(false)
@@ -112,10 +119,21 @@ export function GoalsPage() {
   const [addingTrack, setAddingTrack] = useState(false)
   const [newLabel, setNewLabel] = useState('')
   const [newColor, setNewColor] = useState<string>(PERSON_COLORS[4])
+  const [editingShare, setEditingShare] = useState(false)
+  const [shareTrackDraft, setShareTrackDraft] = useState<string>('')
+  const activeTracks = allTracks.filter((t) => t.active)
 
   useEffect(() => {
     if (temple && !temple.optedIn) setOptInDraft(temple.lastMonthTarget ?? 2)
   }, [month, temple?.optedIn, temple?.lastMonthTarget])
+
+  useEffect(() => {
+    if (shared?.optedIn && shared.sharedTrackId) {
+      setShareTrackDraft(shared.sharedTrackId)
+    } else if (!shareTrackDraft || !activeTracks.some((t) => t.id === shareTrackDraft)) {
+      setShareTrackDraft(activeTracks[0]?.id ?? '')
+    }
+  }, [shared?.optedIn, shared?.sharedTrackId, activeTracks.map((t) => t.id).join(',')])
 
   const pooledTarget = temple?.pooledTarget ?? 0
   const pooledCompleted = temple?.pooledCompleted ?? 0
@@ -345,6 +363,153 @@ export function GoalsPage() {
           </div>
         )}
 
+        {hub?.connected && (
+          <div className="mb-3 rounded-xl border border-line/60 bg-paper-deep/35 p-3">
+            {sharedPending && !shared ? (
+              <p className="text-sm font-semibold text-ink-faint">Loading family streaks…</p>
+            ) : !shared?.optedIn ? (
+              <div className="flex flex-col gap-2.5">
+                <div>
+                  <h3 className="text-base font-extrabold text-ink">Extended Family Streaks</h3>
+                  <p className="text-xs font-semibold text-ink-soft">
+                    Share one track to view family streaks. Track names stay private.
+                  </p>
+                </div>
+                {activeTracks.length > 0 ? (
+                  <>
+                    <div className="flex flex-wrap gap-1.5">
+                      {activeTracks.map((t) => {
+                        const selected = shareTrackDraft === t.id
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => setShareTrackDraft(t.id)}
+                            className={`pressable flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-extrabold ${
+                              selected ? 'border-ink bg-ink text-card' : 'border-line bg-card text-ink-soft'
+                            }`}
+                          >
+                            <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: t.color }} />
+                            {t.label}
+                          </button>
+                        )
+                      })}
+                    </div>
+                    <div>
+                      <PrimaryButton
+                        disabled={!shareTrackDraft || setSharedMut.isPending}
+                        onClick={() => setSharedMut.mutate({ trackId: shareTrackDraft })}
+                      >
+                        {setSharedMut.isPending ? 'Sharing…' : 'Share & Show'}
+                      </PrimaryButton>
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-xs font-semibold text-ink-faint">Add a study track first to opt in.</p>
+                )}
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <h3 className="text-base font-extrabold text-ink">Extended Family Streaks</h3>
+                    {shared.offline && (
+                      <span className="rounded-full bg-paper-deep px-2 py-0.5 text-[11px] font-extrabold text-ink-soft">
+                        Offline
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShareTrackDraft(shared.sharedTrackId ?? activeTracks[0]?.id ?? '')
+                      setEditingShare((v) => !v)
+                    }}
+                    className="pressable shrink-0 text-sm font-extrabold text-ember"
+                  >
+                    {editingShare ? 'Cancel' : 'Change'}
+                  </button>
+                </div>
+
+                {editingShare && (
+                  <div className="flex flex-col gap-2 rounded-xl bg-card p-2.5">
+                    <div className="flex flex-wrap gap-1.5">
+                      {activeTracks.map((t) => {
+                        const selected = shareTrackDraft === t.id
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => setShareTrackDraft(t.id)}
+                            className={`pressable flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-extrabold ${
+                              selected ? 'border-ink bg-ink text-card' : 'border-line bg-paper-deep/40 text-ink-soft'
+                            }`}
+                          >
+                            <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: t.color }} />
+                            {t.label}
+                          </button>
+                        )
+                      })}
+                    </div>
+                    <div className="flex gap-2">
+                      <GhostButton
+                        className="flex-1"
+                        disabled={setSharedMut.isPending}
+                        onClick={() =>
+                          setSharedMut.mutate({ trackId: null }, { onSuccess: () => setEditingShare(false) })
+                        }
+                      >
+                        Stop Sharing
+                      </GhostButton>
+                      <PrimaryButton
+                        className="flex-1"
+                        disabled={!shareTrackDraft || setSharedMut.isPending}
+                        onClick={() =>
+                          setSharedMut.mutate({ trackId: shareTrackDraft }, { onSuccess: () => setEditingShare(false) })
+                        }
+                      >
+                        Save
+                      </PrimaryButton>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-col gap-1.5">
+                  {shared.entries.map((entry) => (
+                    <div
+                      key={entry.householdId}
+                      className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-2 ${
+                        entry.isSelf ? 'border-ember/30 bg-ember-soft/35' : 'border-line/50 bg-card'
+                      }`}
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                        <span className="truncate text-sm font-extrabold text-ink">{entry.displayName}</span>
+                        {entry.isSelf && (
+                          <span className="shrink-0 rounded-full bg-card px-1.5 py-0.5 text-[11px] font-extrabold text-ember">
+                            You
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-xs font-extrabold tabular-nums ${
+                            entry.currentStreak > 0 ? 'bg-ember text-white' : 'bg-paper-deep text-ink-soft'
+                          }`}
+                        >
+                          {entry.currentStreak}d
+                        </span>
+                        <span className="whitespace-nowrap text-xs font-bold tabular-nums text-ink-faint">
+                          Best {entry.longestStreak}d
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         {scripturePending && !scripture ? (
           <EmptyNote>Loading…</EmptyNote>
         ) : !scripture || scripture.tracks.length === 0 ? (
@@ -370,7 +535,8 @@ export function GoalsPage() {
                     >
                       <div className="truncate text-base font-bold text-ink">{track.label}</div>
                       <div className="text-sm font-bold text-ink-faint">
-                        {track.monthCount}/{scripture.daysInMonth} days · {track.streak}-day streak
+                        {track.monthCount}/{scripture.daysInMonth} days · {track.streak}d streak · Best{' '}
+                        {track.longestStreak}d{track.isShared ? ' · Shared' : ''}
                       </div>
                     </button>
                     <button

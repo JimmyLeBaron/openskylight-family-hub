@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { BargainMode, GratitudeLeafKind } from '../shared/types'
+import type { BargainMode, GratitudeLeafKind, SharedScriptureStreakEntryDto } from '../shared/types'
 
 export interface TempleCacheRow {
   month: string
@@ -27,6 +27,14 @@ export interface ScriptureLogRow {
   trackId: string
   dateIso: string
   completedAt: string
+}
+
+export interface SharedScriptureCache {
+  optedIn: boolean
+  myCurrentStreak: number | null
+  myLongestStreak: number | null
+  entries: SharedScriptureStreakEntryDto[]
+  syncedAt: string
 }
 
 export type SyncStatus = 'pending' | 'pending_update' | 'pending_end' | 'pending_delete' | 'synced' | 'remote'
@@ -88,6 +96,8 @@ export interface FamilyHubStoreData {
   templeCache: Record<string, TempleCacheRow>
   scriptureTracks: ScriptureTrackRow[]
   scriptureLogs: ScriptureLogRow[]
+  sharedScriptureTrackId: string | null
+  sharedScriptureCache: SharedScriptureCache | null
   gratitudeLeaves: GratitudeLeafRow[]
   gratitudeRemoteHouseholds: GratitudeRemoteHouseholdRow[]
   bargains: BargainRow[]
@@ -99,6 +109,8 @@ function emptyStore(): FamilyHubStoreData {
     templeCache: {},
     scriptureTracks: [],
     scriptureLogs: [],
+    sharedScriptureTrackId: null,
+    sharedScriptureCache: null,
     gratitudeLeaves: [],
     gratitudeRemoteHouseholds: [],
     bargains: []
@@ -120,6 +132,12 @@ export function createJsonStore(dataDir: string) {
         templeCache: parsed.templeCache && typeof parsed.templeCache === 'object' ? parsed.templeCache : {},
         scriptureTracks: Array.isArray(parsed.scriptureTracks) ? parsed.scriptureTracks : [],
         scriptureLogs: Array.isArray(parsed.scriptureLogs) ? parsed.scriptureLogs : [],
+        sharedScriptureTrackId:
+          typeof parsed.sharedScriptureTrackId === 'string' ? parsed.sharedScriptureTrackId : null,
+        sharedScriptureCache:
+          parsed.sharedScriptureCache && typeof parsed.sharedScriptureCache === 'object'
+            ? parsed.sharedScriptureCache
+            : null,
         gratitudeLeaves: Array.isArray(parsed.gratitudeLeaves) ? parsed.gratitudeLeaves : [],
         gratitudeRemoteHouseholds: Array.isArray(parsed.gratitudeRemoteHouseholds)
           ? parsed.gratitudeRemoteHouseholds

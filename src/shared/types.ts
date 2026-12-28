@@ -47,14 +47,38 @@ export interface ScriptureTrackMonthDto extends ScriptureTrackDto {
   dates: string[]
   monthCount: number
   streak: number
+  longestStreak: number
   completedToday: boolean
+  isShared: boolean
 }
 
 export interface ScriptureMonthDto {
   month: string
   today: string
   daysInMonth: number
+  sharedTrackId: string | null
   tracks: ScriptureTrackMonthDto[]
+}
+
+export interface SharedScriptureStreakEntryDto {
+  householdId: string
+  displayName: string
+  isSelf: boolean
+  currentStreak: number
+  longestStreak: number
+  updatedAt: string
+}
+
+export interface SharedScriptureStreaksDto {
+  connected: boolean
+  optedIn: boolean
+  sharedTrackId: string | null
+  sharedTrackLabel: string | null
+  myCurrentStreak: number | null
+  myLongestStreak: number | null
+  entries: SharedScriptureStreakEntryDto[]
+  syncedAt: string | null
+  offline?: boolean
 }
 
 export type GratitudeLeafKind = 'text' | 'drawing' | 'voice'

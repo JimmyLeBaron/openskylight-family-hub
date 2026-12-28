@@ -1,7 +1,7 @@
 {
   "id": "family-hub",
   "name": "Family Hub",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Shared temple attendance goals, scripture study streaks, local seasonal gratitude tree, and grocery bargain finds.",
   "author": "OpenSkyLight Community",
   "repo": "JimmyLeBaron/openskylight-family-hub",
@@ -32,6 +32,18 @@
       "minW": 2,
       "minH": 2,
       "defaultW": 4,
+      "defaultH": 2,
+      "allowMultiple": false,
+      "navPageId": "goals",
+      "interactive": true
+    },
+    {
+      "id": "shared-streaks",
+      "label": "Family streaks",
+      "description": "Extended family scripture study streaks",
+      "minW": 2,
+      "minH": 2,
+      "defaultW": 3,
       "defaultH": 2,
       "allowMultiple": false,
       "navPageId": "goals",

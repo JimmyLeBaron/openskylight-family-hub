@@ -6,6 +6,7 @@ import {
   type FamilyHubStatusDto,
   type ScriptureMonthDto,
   type ScriptureTrackDto,
+  type SharedScriptureStreaksDto,
   type TempleMonthDto
 } from '../shared/types'
 import { getSdk, useHubMutation, useHubQuery } from './sdk'
@@ -445,13 +446,113 @@ function ManageTracksDialog({ open, onClose }: { open: boolean; onClose: () => v
   )
 }
 
+function ShareStreakDialog({
+  open,
+  onClose,
+  tracks,
+  currentTrackId
+}: {
+  open: boolean
+  onClose: () => void
+  tracks: ScriptureTrackDto[]
+  currentTrackId: string | null
+}) {
+  const { BigButton, Dialog, FieldLabel } = getSdk().ui
+  const setSharedMut = useHubMutation<{ trackId: string | null }, SharedScriptureStreaksDto>(
+    'goals:setSharedScriptureTrack'
+  )
+  const activeTracks = tracks.filter((t) => t.active)
+  const [selectedId, setSelectedId] = useState<string>(currentTrackId ?? activeTracks[0]?.id ?? '')
+
+  useEffect(() => {
+    if (open) {
+      setSelectedId(currentTrackId ?? activeTracks[0]?.id ?? '')
+    }
+  }, [open, currentTrackId])
+
+  return (
+    <Dialog open={open} onClose={onClose} title="Shared Scripture Streak">
+      <div className="flex flex-col gap-4 py-1">
+        <p className="text-base font-semibold text-ink-soft">
+          Choose one active track to share with extended family. Only your family name, current streak, and best
+          streak are shared — track names stay private.
+        </p>
+
+        <div>
+          <FieldLabel>Track to share</FieldLabel>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {activeTracks.map((track) => {
+              const selected = selectedId === track.id
+              return (
+                <button
+                  key={track.id}
+                  type="button"
+                  onClick={() => setSelectedId(track.id)}
+                  className={`pressable flex items-center gap-2 rounded-full border-2 px-3.5 py-2 text-sm font-extrabold ${
+                    selected ? 'border-ink bg-ink text-card' : 'border-line bg-paper-deep/40 text-ink-soft'
+                  }`}
+                >
+                  <span className="h-3 w-3 rounded-full" style={{ backgroundColor: track.color }} />
+                  {track.label}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-4">
+          {currentTrackId ? (
+            <BigButton
+              variant="danger"
+              disabled={setSharedMut.isPending}
+              onClick={() => setSharedMut.mutate({ trackId: null }, { onSuccess: onClose })}
+            >
+              Stop Sharing
+            </BigButton>
+          ) : (
+            <div />
+          )}
+          <div className="flex items-center gap-2">
+            <BigButton variant="ghost" onClick={onClose}>
+              Cancel
+            </BigButton>
+            <BigButton
+              disabled={!selectedId || setSharedMut.isPending}
+              onClick={() => setSharedMut.mutate({ trackId: selectedId }, { onSuccess: onClose })}
+            >
+              {setSharedMut.isPending ? 'Saving…' : 'Save'}
+            </BigButton>
+          </div>
+        </div>
+      </div>
+    </Dialog>
+  )
+}
+
 function ScriptureSection({ month }: { month: string }) {
   const sdk = getSdk()
   const { BigButton } = sdk.ui
+  const { data: hub } = useHubQuery<FamilyHubStatusDto>('hub:getStatus')
   const { data: scripture, isPending } = useHubQuery<ScriptureMonthDto>('goals:getScriptureMonth', { month })
+  const { data: allTracks = [] } = useHubQuery<ScriptureTrackDto[]>('goals:listScriptureTracks')
+  const { data: shared, isPending: sharedPending } = useHubQuery<SharedScriptureStreaksDto>(
+    'goals:getSharedScriptureStreaks'
+  )
   const { data: settings } = sdk.useSettings()
   const toggleMut = useHubMutation<{ trackId: string; date: string }>('goals:toggleScriptureLog')
+  const setSharedMut = useHubMutation<{ trackId: string | null }, SharedScriptureStreaksDto>(
+    'goals:setSharedScriptureTrack'
+  )
   const [manageOpen, setManageOpen] = useState(false)
+  const [shareDialogOpen, setShareDialogOpen] = useState(false)
+  const activeTracks = allTracks.filter((t) => t.active)
+  const [optInTrackId, setOptInTrackId] = useState<string>('')
+
+  useEffect(() => {
+    if (!optInTrackId || !activeTracks.some((t) => t.id === optInTrackId)) {
+      setOptInTrackId(activeTracks[0]?.id ?? '')
+    }
+  }, [activeTracks.map((t) => t.id).join(','), optInTrackId])
 
   const weekStartsOn = settings?.weekStartsOn ?? 0
   const weekdayLabels =
@@ -478,6 +579,118 @@ function ScriptureSection({ month }: { month: string }) {
         <BigButton onClick={() => setManageOpen(true)}>Manage Tracks</BigButton>
       </div>
 
+      {/* Extended Family Streaks */}
+      {!hub?.connected ? (
+        <div className="mb-5 rounded-2xl border border-line/60 bg-paper-deep/30 px-4 py-3 text-sm font-semibold text-ink-soft">
+          Connect to Family Hub in Settings → Extensions → Family Hub to opt in to extended family scripture streaks.
+        </div>
+      ) : sharedPending && !shared ? (
+        <div className="mb-5 rounded-2xl border border-line/60 bg-paper-deep/35 p-4 text-sm font-semibold text-ink-faint">
+          Loading extended family streaks…
+        </div>
+      ) : !shared?.optedIn ? (
+        <div className="mb-5 rounded-2xl border border-line/60 bg-paper-deep/35 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-lg font-extrabold text-ink">Extended Family Streaks</h3>
+              <p className="mt-0.5 text-sm font-semibold text-ink-soft">
+                Pick one active track to share. Only your family name, current streak, and best streak are shared — track
+                names stay private.
+              </p>
+            </div>
+            {activeTracks.length > 0 && (
+              <BigButton
+                disabled={!optInTrackId || setSharedMut.isPending}
+                onClick={() => setSharedMut.mutate({ trackId: optInTrackId })}
+              >
+                {setSharedMut.isPending ? 'Sharing…' : 'Share & Show Streaks'}
+              </BigButton>
+            )}
+          </div>
+          {activeTracks.length > 0 ? (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {activeTracks.map((track) => {
+                const selected = optInTrackId === track.id
+                return (
+                  <button
+                    key={track.id}
+                    type="button"
+                    onClick={() => setOptInTrackId(track.id)}
+                    className={`pressable flex items-center gap-2 rounded-full border-2 px-3.5 py-1.5 text-sm font-extrabold ${
+                      selected ? 'border-ink bg-ink text-card' : 'border-line bg-card text-ink-soft'
+                    }`}
+                  >
+                    <span className="h-3 w-3 rounded-full" style={{ backgroundColor: track.color }} />
+                    {track.label}
+                  </button>
+                )
+              })}
+            </div>
+          ) : (
+            <p className="mt-2 text-sm font-semibold text-ink-faint">
+              Enable a study track first to share your streak.
+            </p>
+          )}
+        </div>
+      ) : (
+        <div className="mb-5 rounded-2xl border border-line/60 bg-paper-deep/35 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-lg font-extrabold text-ink">Extended Family Streaks</h3>
+              {shared.offline && (
+                <span className="rounded-full bg-paper-deep px-2.5 py-0.5 text-xs font-extrabold text-ink-soft">
+                  Offline cache
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-bold text-ink-soft">
+                Sharing: <span className="text-ink">{shared.sharedTrackLabel ?? 'Active track'}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setShareDialogOpen(true)}
+                className="pressable rounded-lg px-2.5 py-1 text-sm font-extrabold text-ember hover:bg-ember-soft/40"
+              >
+                Change
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {shared.entries.map((entry) => (
+              <div
+                key={entry.householdId}
+                className={`flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 ${
+                  entry.isSelf ? 'border-ember/30 bg-ember-soft/35' : 'border-line/60 bg-card/90'
+                }`}
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <span className="truncate text-base font-extrabold text-ink">{entry.displayName}</span>
+                  {entry.isSelf && (
+                    <span className="shrink-0 rounded-full bg-card px-2 py-0.5 text-xs font-extrabold text-ember">
+                      You
+                    </span>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-sm font-extrabold tabular-nums ${
+                      entry.currentStreak > 0 ? 'bg-ember text-white' : 'bg-paper-deep text-ink-soft'
+                    }`}
+                  >
+                    {entry.currentStreak}d
+                  </span>
+                  <span className="whitespace-nowrap text-xs font-bold tabular-nums text-ink-faint">
+                    Best {entry.longestStreak}d
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {isPending && !scripture ? (
         <p className="text-base font-semibold text-ink-faint">Loading scripture tracks…</p>
       ) : !scripture || scripture.tracks.length === 0 ? (
@@ -495,19 +708,27 @@ function ScriptureSection({ month }: { month: string }) {
                   <div className="flex items-center gap-2">
                     <span className="h-3.5 w-3.5 shrink-0 rounded-full" style={{ backgroundColor: track.color }} />
                     <span className="text-lg font-extrabold text-ink">{track.label}</span>
+                    {track.isShared && (
+                      <span className="rounded-full bg-ember-soft/40 px-2 py-0.5 text-xs font-extrabold text-ember">
+                        Shared
+                      </span>
+                    )}
                   </div>
-                  <div className="flex items-center gap-1.5 text-sm font-extrabold">
-                    <span className="rounded-full bg-card px-3 py-1 text-ink-soft">
+                  <div className="flex flex-wrap items-center gap-1.5 text-sm font-extrabold">
+                    <span className="rounded-full bg-card px-3 py-1 tabular-nums text-ink-soft">
                       {track.monthCount}/{scripture.daysInMonth}
                     </span>
                     <span
-                      className="rounded-full px-3 py-1"
+                      className="rounded-full px-3 py-1 tabular-nums"
                       style={{
                         backgroundColor: track.streak > 0 ? track.color : '#a89f8d',
                         color: track.streak > 0 ? inkOnTrack : '#ffffff'
                       }}
                     >
                       {track.streak}-day streak
+                    </span>
+                    <span className="rounded-full bg-card px-3 py-1 tabular-nums text-ink-soft">
+                      Best {track.longestStreak}d
                     </span>
                   </div>
                 </div>
@@ -560,6 +781,12 @@ function ScriptureSection({ month }: { month: string }) {
       )}
 
       <ManageTracksDialog open={manageOpen} onClose={() => setManageOpen(false)} />
+      <ShareStreakDialog
+        open={shareDialogOpen}
+        onClose={() => setShareDialogOpen(false)}
+        tracks={allTracks}
+        currentTrackId={shared?.sharedTrackId ?? null}
+      />
     </section>
   )
 }

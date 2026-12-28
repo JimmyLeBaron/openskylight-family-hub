@@ -1,8 +1,15 @@
 import { randomUUID } from 'node:crypto'
-import { currentMonth, daysInMonth, parseYearMonth, subtractDaysIso, todayIso } from '../shared/dates'
-import type { ScriptureMonthDto, ScriptureTrackDto, ScriptureTrackMonthDto, TempleMonthDto } from '../shared/types'
+import { currentMonth, daysInMonth, isValidIsoDate, parseYearMonth, subtractDaysIso, todayIso } from '../shared/dates'
+import type {
+  ScriptureMonthDto,
+  ScriptureTrackDto,
+  ScriptureTrackMonthDto,
+  SharedScriptureStreakEntryDto,
+  SharedScriptureStreaksDto,
+  TempleMonthDto
+} from '../shared/types'
 import type { FamilyHubClient } from './familyHubClient'
-import type { FamilyHubStore, ScriptureTrackRow, TempleCacheRow } from './store'
+import type { FamilyHubStore, ScriptureTrackRow, SharedScriptureCache, TempleCacheRow } from './store'
 
 const DEFAULT_FAMILY_TRACK_ID = 'family-study'
 const DEFAULT_FAMILY_TRACK_COLOR = '#12A594'
@@ -18,6 +25,20 @@ interface TempleMonthApiResponse {
   pooled_completed: number | null
 }
 
+interface ScriptureStreaksApiResponse {
+  opted_in: boolean
+  my_current_streak: number | null
+  my_longest_streak: number | null
+  entries: {
+    household_id: string
+    display_name: string
+    is_self: boolean
+    current_streak: number
+    longest_streak: number
+    updated_at: string
+  }[]
+}
+
 export function computeStreak(loggedDates: ReadonlySet<string>, today: string): number {
   let cursor = today
   if (!loggedDates.has(today)) {
@@ -29,6 +50,33 @@ export function computeStreak(loggedDates: ReadonlySet<string>, today: string): 
     cursor = subtractDaysIso(cursor, 1)
   }
   return streak
+}
+
+export function computeLongestStreak(loggedDates: ReadonlySet<string>): number {
+  const sorted = [...loggedDates].filter((d) => isValidIsoDate(d)).sort()
+  if (sorted.length === 0) return 0
+  let longest = 1
+  let current = 1
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = sorted[i - 1]!
+    const cur = sorted[i]!
+    if (prev === subtractDaysIso(cur, 1)) {
+      current += 1
+      if (current > longest) longest = current
+    } else {
+      current = 1
+    }
+  }
+  return longest
+}
+
+export function latestLoggedDate(loggedDates: ReadonlySet<string>): string | null {
+  let latest: string | null = null
+  for (const d of loggedDates) {
+    if (!isValidIsoDate(d)) continue
+    if (!latest || d > latest) latest = d
+  }
+  return latest
 }
 
 function toTrackDto(row: ScriptureTrackRow, peopleColors: ReadonlyMap<string, string>): ScriptureTrackDto {
@@ -63,8 +111,9 @@ export function createGoalsModule(deps: {
   hub: FamilyHubClient
   getPeople: () => { id: string; color: string }[]
   getTimezone: () => string | undefined
+  onSharedStreakSynced?: () => void
 }) {
-  const { store, hub, getPeople, getTimezone } = deps
+  const { store, hub, getPeople, getTimezone, onSharedStreakSynced } = deps
 
   function upsertTempleCache(api: TempleMonthApiResponse): TempleCacheRow {
     const row: TempleCacheRow = {
@@ -211,6 +260,7 @@ export function createGoalsModule(deps: {
     }
 
     const peopleColors = getPeopleColorMap()
+    const sharedTrackId = resolveActiveSharedTrackId()
     const tracks: ScriptureTrackMonthDto[] = activeTracks.map((t) => {
       const dates = (monthByTrack.get(t.id) ?? []).sort()
       const allDates = logsByTrack.get(t.id) ?? new Set<string>()
@@ -219,11 +269,249 @@ export function createGoalsModule(deps: {
         dates,
         monthCount: dates.length,
         streak: computeStreak(allDates, today),
-        completedToday: allDates.has(today)
+        longestStreak: computeLongestStreak(allDates),
+        completedToday: allDates.has(today),
+        isShared: t.id === sharedTrackId
       }
     })
 
-    return { month, today, daysInMonth: dim, tracks }
+    return { month, today, daysInMonth: dim, sharedTrackId, tracks }
+  }
+
+  function resolveActiveSharedTrackId(): string | null {
+    const id = store.data.sharedScriptureTrackId
+    if (!id) return null
+    const track = store.data.scriptureTracks.find((t) => t.id === id && t.active)
+    if (!track) {
+      store.data.sharedScriptureTrackId = null
+      store.save()
+      return null
+    }
+    return track.id
+  }
+
+  function getTrackLoggedDates(trackId: string): Set<string> {
+    const set = new Set<string>()
+    for (const log of store.data.scriptureLogs) {
+      if (log.trackId === trackId) set.add(log.dateIso)
+    }
+    return set
+  }
+
+  function computeSharedPayload(trackId: string): {
+    current_streak: number
+    longest_streak: number
+    last_completed_date: string | null
+    timezone: string | null
+  } {
+    const tz = getTimezone() ?? null
+    const today = todayIso(tz ?? undefined)
+    const dates = getTrackLoggedDates(trackId)
+    return {
+      current_streak: computeStreak(dates, today),
+      longest_streak: computeLongestStreak(dates),
+      last_completed_date: latestLoggedDate(dates),
+      timezone: tz
+    }
+  }
+
+  function saveSharedCache(api: ScriptureStreaksApiResponse): SharedScriptureCache {
+    const entries: SharedScriptureStreakEntryDto[] = api.entries.map((e) => ({
+      householdId: e.household_id,
+      displayName: e.display_name,
+      isSelf: e.is_self,
+      currentStreak: e.current_streak,
+      longestStreak: e.longest_streak,
+      updatedAt: e.updated_at
+    }))
+    const cache: SharedScriptureCache = {
+      optedIn: api.opted_in,
+      myCurrentStreak: api.my_current_streak,
+      myLongestStreak: api.my_longest_streak,
+      entries,
+      syncedAt: new Date().toISOString()
+    }
+    store.data.sharedScriptureCache = cache
+    store.save()
+    return cache
+  }
+
+  function cacheToSharedDto(
+    cache: SharedScriptureCache,
+    opts: { connected: boolean; offline?: boolean }
+  ): SharedScriptureStreaksDto {
+    const sharedTrackId = resolveActiveSharedTrackId()
+    const sharedTrack = sharedTrackId ? store.data.scriptureTracks.find((t) => t.id === sharedTrackId) : undefined
+    let myCurrent = cache.myCurrentStreak
+    let myLongest = cache.myLongestStreak
+    let entries = cache.entries
+
+    // When displaying offline cache while opted in, patch own row with fresh local counts.
+    if (opts.offline && cache.optedIn && sharedTrackId) {
+      const local = computeSharedPayload(sharedTrackId)
+      myCurrent = local.current_streak
+      myLongest = local.longest_streak
+      entries = cache.entries.map((e) =>
+        e.isSelf ? { ...e, currentStreak: local.current_streak, longestStreak: local.longest_streak } : e
+      )
+    }
+
+    return {
+      connected: opts.connected,
+      optedIn: cache.optedIn,
+      sharedTrackId,
+      sharedTrackLabel: sharedTrack?.label ?? null,
+      myCurrentStreak: myCurrent,
+      myLongestStreak: myLongest,
+      entries,
+      syncedAt: cache.syncedAt,
+      ...(opts.offline ? { offline: true } : {})
+    }
+  }
+
+  function patchSelfCache(trackId: string): void {
+    const cache = store.data.sharedScriptureCache
+    if (!cache || !cache.optedIn) return
+    const local = computeSharedPayload(trackId)
+    cache.myCurrentStreak = local.current_streak
+    cache.myLongestStreak = local.longest_streak
+    cache.entries = cache.entries.map((e) =>
+      e.isSelf ? { ...e, currentStreak: local.current_streak, longestStreak: local.longest_streak } : e
+    )
+    store.save()
+  }
+
+  function pushSharedStreakInBackground(trackId: string): void {
+    if (!hub.getCredentials()) return
+    const payload = computeSharedPayload(trackId)
+    void hub
+      .request<ScriptureStreaksApiResponse>('/api/v1/scripture/streaks/me', {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      })
+      .then((api) => {
+        saveSharedCache(api)
+        hub.markSyncResult(true)
+        onSharedStreakSynced?.()
+      })
+      .catch(() => {
+        // Keep local check-off successful when offline; periodic sync will catch up.
+      })
+  }
+
+  function deleteSharedStreakInBackground(): void {
+    if (!hub.getCredentials()) return
+    void hub
+      .request<ScriptureStreaksApiResponse>('/api/v1/scripture/streaks/me', { method: 'DELETE' })
+      .then((api) => {
+        saveSharedCache(api)
+        hub.markSyncResult(true)
+        onSharedStreakSynced?.()
+      })
+      .catch(() => {
+        // Ignore offline errors; user's opt-out is already persisted locally.
+      })
+  }
+
+  async function getSharedScriptureStreaks(): Promise<SharedScriptureStreaksDto> {
+    if (!hub.getCredentials()) {
+      return {
+        connected: false,
+        optedIn: false,
+        sharedTrackId: null,
+        sharedTrackLabel: null,
+        myCurrentStreak: null,
+        myLongestStreak: null,
+        entries: [],
+        syncedAt: null
+      }
+    }
+
+    const sharedTrackId = resolveActiveSharedTrackId()
+    try {
+      const api = sharedTrackId
+        ? await hub.request<ScriptureStreaksApiResponse>('/api/v1/scripture/streaks/me', {
+            method: 'PUT',
+            body: JSON.stringify(computeSharedPayload(sharedTrackId))
+          })
+        : await hub.request<ScriptureStreaksApiResponse>('/api/v1/scripture/streaks')
+      const cache = saveSharedCache(api)
+      hub.markSyncResult(true)
+      return cacheToSharedDto(cache, { connected: true })
+    } catch (err) {
+      hub.markSyncResult(false, err instanceof Error ? err.message : 'Unable to sync shared scripture streaks')
+      if (store.data.sharedScriptureCache) {
+        return cacheToSharedDto(store.data.sharedScriptureCache, { connected: true, offline: true })
+      }
+      throw err
+    }
+  }
+
+  async function setSharedScriptureTrack(trackId: string | null): Promise<SharedScriptureStreaksDto> {
+    if (!hub.getCredentials()) {
+      throw new Error('Connect to Family Hub first')
+    }
+    ensureDefaultTrack()
+
+    if (trackId === null) {
+      const api = await hub.request<ScriptureStreaksApiResponse>('/api/v1/scripture/streaks/me', {
+        method: 'DELETE'
+      })
+      store.data.sharedScriptureTrackId = null
+      const cache = saveSharedCache(api)
+      hub.markSyncResult(true)
+      return cacheToSharedDto(cache, { connected: true })
+    }
+
+    const track = store.data.scriptureTracks.find((t) => t.id === trackId && t.active)
+    if (!track) {
+      throw new Error('Select an active scripture track to share')
+    }
+    const api = await hub.request<ScriptureStreaksApiResponse>('/api/v1/scripture/streaks/me', {
+      method: 'PUT',
+      body: JSON.stringify(computeSharedPayload(trackId))
+    })
+    store.data.sharedScriptureTrackId = trackId
+    const cache = saveSharedCache(api)
+    hub.markSyncResult(true)
+    return cacheToSharedDto(cache, { connected: true })
+  }
+
+  async function syncSharedStreaks(): Promise<boolean> {
+    if (!hub.getCredentials()) return false
+    const before = store.data.sharedScriptureCache
+    const beforeKey = before
+      ? JSON.stringify({
+          optedIn: before.optedIn,
+          myCurrentStreak: before.myCurrentStreak,
+          myLongestStreak: before.myLongestStreak,
+          entries: before.entries.map((e) => [e.householdId, e.displayName, e.currentStreak, e.longestStreak])
+        })
+      : null
+
+    const sharedTrackId = resolveActiveSharedTrackId()
+    const api = sharedTrackId
+      ? await hub.request<ScriptureStreaksApiResponse>('/api/v1/scripture/streaks/me', {
+          method: 'PUT',
+          body: JSON.stringify(computeSharedPayload(sharedTrackId))
+        })
+      : await hub.request<ScriptureStreaksApiResponse>('/api/v1/scripture/streaks')
+    const after = saveSharedCache(api)
+    hub.markSyncResult(true)
+
+    const afterKey = JSON.stringify({
+      optedIn: after.optedIn,
+      myCurrentStreak: after.myCurrentStreak,
+      myLongestStreak: after.myLongestStreak,
+      entries: after.entries.map((e) => [e.householdId, e.displayName, e.currentStreak, e.longestStreak])
+    })
+    return beforeKey !== afterKey
+  }
+
+  function clearSharedStreakLocal(): void {
+    store.data.sharedScriptureTrackId = null
+    store.data.sharedScriptureCache = null
+    store.save()
   }
 
   function createScriptureTrack(input: {
@@ -277,7 +565,21 @@ export function createGoalsModule(deps: {
     if (input.active !== undefined) existing.active = input.active
     if (input.sortOrder !== undefined) existing.sortOrder = input.sortOrder
 
+    let clearedShared = false
+    if (input.active === false && store.data.sharedScriptureTrackId === input.id) {
+      store.data.sharedScriptureTrackId = null
+      store.data.sharedScriptureCache = {
+        optedIn: false,
+        myCurrentStreak: null,
+        myLongestStreak: null,
+        entries: [],
+        syncedAt: new Date().toISOString()
+      }
+      clearedShared = true
+    }
+
     store.save()
+    if (clearedShared) deleteSharedStreakInBackground()
     return toTrackDto(existing, getPeopleColorMap())
   }
 
@@ -286,7 +588,20 @@ export function createGoalsModule(deps: {
     if (idx === -1) throw new Error('Scripture track not found')
     store.data.scriptureTracks.splice(idx, 1)
     store.data.scriptureLogs = store.data.scriptureLogs.filter((l) => l.trackId !== id)
+    let clearedShared = false
+    if (store.data.sharedScriptureTrackId === id) {
+      store.data.sharedScriptureTrackId = null
+      store.data.sharedScriptureCache = {
+        optedIn: false,
+        myCurrentStreak: null,
+        myLongestStreak: null,
+        entries: [],
+        syncedAt: new Date().toISOString()
+      }
+      clearedShared = true
+    }
     store.save()
+    if (clearedShared) deleteSharedStreakInBackground()
   }
 
   function toggleScriptureLog(trackId: string, date: string): { completed: boolean } {
@@ -296,15 +611,22 @@ export function createGoalsModule(deps: {
     if (!track) throw new Error('Scripture track not found')
 
     const existingIdx = store.data.scriptureLogs.findIndex((l) => l.trackId === trackId && l.dateIso === date)
+    let completed: boolean
     if (existingIdx !== -1) {
       store.data.scriptureLogs.splice(existingIdx, 1)
-      store.save()
-      return { completed: false }
+      completed = false
+    } else {
+      store.data.scriptureLogs.push({ trackId, dateIso: date, completedAt: new Date().toISOString() })
+      completed = true
     }
 
-    store.data.scriptureLogs.push({ trackId, dateIso: date, completedAt: new Date().toISOString() })
-    store.save()
-    return { completed: true }
+    if (store.data.sharedScriptureTrackId === trackId) {
+      patchSelfCache(trackId)
+      pushSharedStreakInBackground(trackId)
+    } else {
+      store.save()
+    }
+    return { completed }
   }
 
   return {
@@ -317,6 +639,10 @@ export function createGoalsModule(deps: {
     createScriptureTrack,
     updateScriptureTrack,
     deleteScriptureTrack,
-    toggleScriptureLog
+    toggleScriptureLog,
+    getSharedScriptureStreaks,
+    setSharedScriptureTrack,
+    syncSharedStreaks,
+    clearSharedStreakLocal
   }
 }

@@ -16,7 +16,8 @@ export function activate(ctx: ExtensionMainContext): () => void {
     store,
     hub,
     getPeople: () => ctx.people.list(),
-    getTimezone
+    getTimezone,
+    onSharedStreakSynced: () => ctx.broadcast()
   })
   const gratitude = createGratitudeModule({ ctx, store, getTimezone })
   const bargains = createBargainsModule({ ctx, store, hub })
@@ -27,6 +28,7 @@ export function activate(ctx: ExtensionMainContext): () => void {
     try {
       const results = await Promise.allSettled([
         goals.syncCurrentMonth(),
+        goals.syncSharedStreaks(),
         bargains.sync()
       ])
       for (const r of results) {
@@ -66,6 +68,7 @@ export function activate(ctx: ExtensionMainContext): () => void {
     'hub:disconnect',
     () => {
       hub.disconnect()
+      goals.clearSharedStreakLocal()
       ctx.broadcast()
       return { ok: true }
     },
@@ -146,6 +149,21 @@ export function activate(ctx: ExtensionMainContext): () => void {
     (payload) => {
       const p = payload as { trackId: string; date: string }
       const res = goals.toggleScriptureLog(p.trackId, p.date)
+      ctx.broadcast()
+      return res
+    },
+    { companion: true }
+  )
+  ctx.ipc.handle(
+    'goals:getSharedScriptureStreaks',
+    () => goals.getSharedScriptureStreaks(),
+    { companion: true }
+  )
+  ctx.ipc.handle(
+    'goals:setSharedScriptureTrack',
+    async (payload) => {
+      const p = (payload ?? {}) as { trackId?: string | null }
+      const res = await goals.setSharedScriptureTrack(p.trackId ?? null)
       ctx.broadcast()
       return res
     },

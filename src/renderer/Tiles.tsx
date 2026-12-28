@@ -8,6 +8,7 @@ import type {
   FamilyHubStatusDto,
   GratitudeTreeDto,
   ScriptureMonthDto,
+  SharedScriptureStreaksDto,
   TempleMonthDto
 } from '../shared/types'
 import { getSdk, useHubMutation, useHubQuery } from './sdk'
@@ -189,9 +190,106 @@ export function ScriptureStudyTile({ compact }: TileProps) {
               {track.streak > 0 && (
                 <span className="shrink-0 text-sm font-extrabold tabular-nums text-ink-faint">{track.streak}d</span>
               )}
+              {!compact && track.longestStreak > 0 && (
+                <span className="shrink-0 whitespace-nowrap text-xs font-bold tabular-nums text-ink-faint">
+                  Best {track.longestStreak}d
+                </span>
+              )}
             </button>
           ))}
         </div>
+      )}
+    </div>
+  )
+}
+
+export function SharedStreaksTile({ compact }: TileProps) {
+  const sdk = getSdk()
+  const { data: hub } = useHubQuery<FamilyHubStatusDto>('hub:getStatus')
+  const { data: shared, isPending } = useHubQuery<SharedScriptureStreaksDto>('goals:getSharedScriptureStreaks')
+  const entries = shared?.entries ?? []
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden">
+      <button
+        type="button"
+        onClick={() => sdk.navigate('ext:family-hub:goals')}
+        className="pressable mb-2 flex shrink-0 items-center justify-between gap-2 text-left"
+      >
+        <span
+          className={`truncate font-display font-bold leading-tight tracking-tight ${compact ? 'text-base' : 'text-xl'}`}
+          style={{ color: 'var(--tile-title-color, var(--color-ink))' }}
+        >
+          Family Streaks
+        </span>
+        {shared?.optedIn && (
+          <span className="shrink-0 whitespace-nowrap text-xs font-bold tabular-nums text-ink-faint">
+            {entries.length} {entries.length === 1 ? 'family' : 'families'}
+          </span>
+        )}
+      </button>
+
+      {!hub?.connected ? (
+        <button
+          type="button"
+          onClick={() => sdk.navigate('ext:family-hub:goals')}
+          className="flex flex-1 items-center justify-center rounded-xl bg-paper-deep/40 p-2 text-center text-sm font-bold text-ink-faint"
+        >
+          Connect Family Hub in Settings
+        </button>
+      ) : isPending && !shared ? (
+        <div className="flex flex-1 items-center justify-center text-sm font-bold text-ink-faint">Loading…</div>
+      ) : !shared?.optedIn ? (
+        <button
+          type="button"
+          onClick={() => sdk.navigate('ext:family-hub:goals')}
+          className="pressable flex flex-1 flex-col items-center justify-center gap-2 rounded-xl bg-paper-deep/40 p-3 text-center"
+        >
+          <p className="text-sm font-extrabold text-ink-soft">
+            Share a study track to see family streaks
+          </p>
+          <span className="rounded-full bg-ember px-4 py-1.5 text-sm font-extrabold text-white">
+            Opt In
+          </span>
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={() => sdk.navigate('ext:family-hub:goals')}
+          className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto text-left"
+        >
+          {entries.map((entry) => (
+            <div
+              key={entry.householdId}
+              className={`flex shrink-0 items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 ${
+                entry.isSelf ? 'border border-ember/30 bg-ember-soft/35' : 'bg-paper-deep/45'
+              }`}
+            >
+              <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                <span className={`truncate font-extrabold text-ink ${compact ? 'text-sm' : 'text-base'}`}>
+                  {entry.displayName}
+                </span>
+                {entry.isSelf && !compact && (
+                  <span className="shrink-0 rounded-full bg-card px-1.5 py-0.5 text-[11px] font-extrabold text-ember">
+                    You
+                  </span>
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <span
+                  className={`rounded-full px-2 py-0.5 text-xs font-extrabold tabular-nums ${
+                    entry.currentStreak > 0 ? 'bg-ember text-white' : 'bg-paper-deep text-ink-soft'
+                  }`}
+                >
+                  {entry.currentStreak}d
+                </span>
+                <span className="whitespace-nowrap text-xs font-bold tabular-nums text-ink-faint">
+                  Best {entry.longestStreak}d
+                </span>
+              </div>
+            </div>
+          ))}
+        </button>
       )}
     </div>
   )

@@ -78,14 +78,14 @@ function makeMockCtx(dataDir, fetchImpl, hostSettingsOverride = { timezone: 'UTC
   return { ctx, call, getBroadcasts: () => broadcasts, secrets }
 }
 
-test('manifest.json matches extension spec v1.1.0 and declares 4 tiles, 3 kiosk pages, 3 companion pages', () => {
+test('manifest.json matches extension spec v1.2.0 and declares 5 tiles, 3 kiosk pages, 3 companion pages', () => {
   const manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8'))
   assert.equal(manifest.id, 'family-hub')
-  assert.equal(manifest.version, '1.1.0')
+  assert.equal(manifest.version, '1.2.0')
   assert.equal(manifest.hasSettings, true)
   assert.deepEqual(
     manifest.tiles.map((t) => t.id),
-    ['temple-goal', 'scripture-study', 'gratitude-tree', 'bargain-finds']
+    ['temple-goal', 'scripture-study', 'shared-streaks', 'gratitude-tree', 'bargain-finds']
   )
   assert.deepEqual(
     manifest.pages.map((p) => ({ id: p.id, showInNav: p.showInNav })),
@@ -251,6 +251,34 @@ test('gratitudePrint: crisp light-paper SVG escapes XML, shows author signature,
   assert.ok(emptySvg.includes('No notes recorded for this period yet.'))
 })
 
+test('computeLongestStreak handles empty, single, gaps, month/year/leap boundaries, and unsorted input', async () => {
+  const { computeLongestStreak, latestLoggedDate } = await loadTsModule('src/main/goals.ts')
+
+  assert.equal(computeLongestStreak(new Set()), 0)
+  assert.equal(latestLoggedDate(new Set()), null)
+
+  assert.equal(computeLongestStreak(new Set(['2026-05-01'])), 1)
+  assert.equal(latestLoggedDate(new Set(['2026-05-01'])), '2026-05-01')
+
+  // Unsorted with gaps and cross-year + leap-year runs
+  const dates = new Set([
+    '2024-03-01',
+    '2024-02-28',
+    '2024-02-29',
+    '2024-03-02',
+    '2023-12-30',
+    '2023-12-31',
+    '2024-01-01',
+    '2025-01-05'
+  ])
+  assert.equal(computeLongestStreak(dates), 4) // Feb 28 -> Mar 2 (2024 leap year)
+  assert.equal(latestLoggedDate(dates), '2025-01-05')
+
+  const withInvalid = new Set(['2026-01-01', 'bad-date', '2026-01-02'])
+  assert.equal(computeLongestStreak(withInvalid), 2)
+  assert.equal(latestLoggedDate(withInvalid), '2026-01-02')
+})
+
 test('main bundle: local-only gratitude lifecycle, zero hub gratitude calls, reset periods, booklet, and QR print link', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'osl-fh-ext-'))
   try {
@@ -264,6 +292,47 @@ test('main bundle: local-only gratitude lifecycle, zero hub gratitude calls, res
     let templeMyTarget = null
     let templeMyCompleted = 0
     const remoteDeals = []
+    let sharedOptedIn = false
+    let sharedMyCurrent = 0
+    let sharedMyLongest = 0
+    let failStreaks = false
+
+    const makeStreaksPayload = () => {
+      if (!sharedOptedIn) {
+        return { opted_in: false, my_current_streak: null, my_longest_streak: null, entries: [] }
+      }
+      return {
+        opted_in: true,
+        my_current_streak: sharedMyCurrent,
+        my_longest_streak: sharedMyLongest,
+        entries: [
+          {
+            household_id: 'hh-1',
+            display_name: 'North House',
+            is_self: true,
+            current_streak: sharedMyCurrent,
+            longest_streak: sharedMyLongest,
+            updated_at: '2026-12-27T12:00:00Z'
+          },
+          {
+            household_id: 'hh-2',
+            display_name: 'Baker Family',
+            is_self: false,
+            current_streak: 0,
+            longest_streak: 18,
+            updated_at: '2026-12-27T12:00:00Z'
+          },
+          {
+            household_id: 'hh-3',
+            display_name: 'Miller Family',
+            is_self: false,
+            current_streak: 9,
+            longest_streak: 14,
+            updated_at: '2026-12-27T12:00:00Z'
+          }
+        ]
+      }
+    }
 
     const mockFetch = async (url, init = {}) => {
       const u = String(url)
@@ -327,6 +396,24 @@ test('main bundle: local-only gratitude lifecycle, zero hub gratitude calls, res
           { status: 200 }
         )
       }
+      if (u.endsWith('/api/v1/scripture/streaks/me') && method === 'PUT') {
+        if (failStreaks) throw new Error('offline')
+        sharedOptedIn = true
+        sharedMyCurrent = body.current_streak
+        sharedMyLongest = Math.max(body.longest_streak, body.current_streak)
+        return new Response(JSON.stringify(makeStreaksPayload()), { status: 200 })
+      }
+      if (u.endsWith('/api/v1/scripture/streaks/me') && method === 'DELETE') {
+        if (failStreaks) throw new Error('offline')
+        sharedOptedIn = false
+        sharedMyCurrent = 0
+        sharedMyLongest = 0
+        return new Response(JSON.stringify(makeStreaksPayload()), { status: 200 })
+      }
+      if (u.endsWith('/api/v1/scripture/streaks') && method === 'GET') {
+        if (failStreaks) throw new Error('offline')
+        return new Response(JSON.stringify(makeStreaksPayload()), { status: 200 })
+      }
       if (u.endsWith('/api/v1/bargains/posts') && method === 'POST') {
         const saved = {
           id: body.id,
@@ -389,10 +476,88 @@ test('main bundle: local-only gratitude lifecycle, zero hub gratitude calls, res
 
       const sm = await call('goals:getScriptureMonth', { month: '2026-12' })
       assert.equal(sm.tracks.length, 1)
-      const custom = await call('goals:createScriptureTrack', { label: 'Alex Study', personId: 'p1' })
-      const logged = await call('goals:toggleScriptureLog', { trackId: custom.id, date: sm.today })
-      assert.equal(logged.completed, true)
-      await call('goals:deleteScriptureTrack', { id: custom.id })
+      assert.equal(sm.tracks[0].longestStreak, 0)
+      assert.equal(sm.sharedTrackId, null)
+
+      // Shared streaks gated before opt-in
+      const gatedStreaks = await call('goals:getSharedScriptureStreaks')
+      assert.equal(gatedStreaks.connected, true)
+      assert.equal(gatedStreaks.optedIn, false)
+      assert.deepEqual(gatedStreaks.entries, [])
+
+      // Create two tracks, log dates, and opt in with one track (no track label sent to server)
+      const trackA = await call('goals:createScriptureTrack', { label: 'Alex Secret Study', personId: 'p1' })
+      const trackB = await call('goals:createScriptureTrack', { label: 'Couple Study', personId: null })
+      const todayDate = sm.today
+      const ymdMinus = (iso, days) => {
+        const [y, m, d] = iso.split('-').map(Number)
+        return new Date(Date.UTC(y, m - 1, d - days)).toISOString().slice(0, 10)
+      }
+      await call('goals:toggleScriptureLog', { trackId: trackA.id, date: ymdMinus(todayDate, 10) })
+      await call('goals:toggleScriptureLog', { trackId: trackA.id, date: ymdMinus(todayDate, 9) })
+      await call('goals:toggleScriptureLog', { trackId: trackA.id, date: ymdMinus(todayDate, 8) })
+      await call('goals:toggleScriptureLog', { trackId: trackA.id, date: todayDate })
+      await call('goals:toggleScriptureLog', { trackId: trackB.id, date: ymdMinus(todayDate, 1) })
+      await call('goals:toggleScriptureLog', { trackId: trackB.id, date: todayDate })
+
+      const smAfterLogs = await call('goals:getScriptureMonth', { month: todayDate.slice(0, 7) })
+      const dtoA = smAfterLogs.tracks.find((t) => t.id === trackA.id)
+      assert.equal(dtoA.streak, 1)
+      assert.equal(dtoA.longestStreak, 3)
+
+      const sharedRes = await call('goals:setSharedScriptureTrack', { trackId: trackA.id })
+      assert.equal(sharedRes.optedIn, true)
+      assert.equal(sharedRes.sharedTrackId, trackA.id)
+      assert.equal(sharedRes.sharedTrackLabel, 'Alex Secret Study')
+      assert.equal(sharedRes.myCurrentStreak, 1)
+      assert.equal(sharedRes.myLongestStreak, 3)
+      assert.deepEqual(
+        sharedRes.entries.map((e) => e.displayName),
+        ['North House', 'Baker Family', 'Miller Family']
+      )
+      // Verify private track label never sent to server
+      const putCall = calls.filter((c) => c.url.endsWith('/api/v1/scripture/streaks/me') && c.method === 'PUT').at(-1)
+      assert.ok(putCall)
+      assert.ok(!JSON.stringify(putCall.body).includes('Alex Secret Study'))
+      assert.equal('label' in putCall.body, false)
+
+      // Toggling a day on the shared track updates cache immediately & syncs
+      await call('goals:toggleScriptureLog', { trackId: trackA.id, date: ymdMinus(todayDate, 1) })
+      await new Promise((r) => setTimeout(r, 20))
+      assert.equal(sharedMyCurrent, 2)
+      assert.equal(sharedMyLongest, 3)
+
+      // Switching shared track replaces stats with trackB
+      const switched = await call('goals:setSharedScriptureTrack', { trackId: trackB.id })
+      assert.equal(switched.sharedTrackId, trackB.id)
+      assert.equal(switched.myCurrentStreak, 2)
+      assert.equal(switched.myLongestStreak, 2)
+
+      // Offline fallback returns cached entries patched with fresh local counts
+      failStreaks = true
+      await call('goals:toggleScriptureLog', { trackId: trackB.id, date: ymdMinus(todayDate, 2) })
+      const offlineDto = await call('goals:getSharedScriptureStreaks')
+      assert.equal(offlineDto.offline, true)
+      assert.equal(offlineDto.myCurrentStreak, 3)
+      assert.equal(offlineDto.myLongestStreak, 3)
+      assert.equal(offlineDto.entries[0].currentStreak, 3)
+      failStreaks = false
+
+      // Hiding the currently shared track auto opts out
+      await call('goals:updateScriptureTrack', { id: trackB.id, active: false })
+      await new Promise((r) => setTimeout(r, 20))
+      assert.equal(sharedOptedIn, false)
+      const afterHide = await call('goals:getSharedScriptureStreaks')
+      assert.equal(afterHide.optedIn, false)
+      assert.equal(afterHide.sharedTrackId, null)
+
+      // Re-share trackA, then delete it -> auto opts out
+      await call('goals:setSharedScriptureTrack', { trackId: trackA.id })
+      assert.equal(sharedOptedIn, true)
+      await call('goals:deleteScriptureTrack', { id: trackA.id })
+      await new Promise((r) => setTimeout(r, 20))
+      assert.equal(sharedOptedIn, false)
+      await call('goals:deleteScriptureTrack', { id: trackB.id })
 
       // Gratitude Tree settings (defaults to season)
       const gs0 = await call('gratitude:getSettings')
@@ -479,8 +644,14 @@ test('main bundle: local-only gratitude lifecycle, zero hub gratitude calls, res
       const ended = await call('bargains:markEnded', { id: deal.id })
       assert.equal(ended.isExpired, true)
 
+      // Share again briefly, then disconnect -> clears local shared streak state
+      await call('goals:setSharedScriptureTrack', { trackId: 'family-study' })
       await call('hub:disconnect')
       assert.equal((await call('hub:getStatus')).connected, false)
+      const afterDisc = await call('goals:getSharedScriptureStreaks')
+      assert.equal(afterDisc.connected, false)
+      assert.equal(afterDisc.optedIn, false)
+      assert.equal(afterDisc.sharedTrackId, null)
       assert.ok(getBroadcasts() >= 6)
     } finally {
       dispose()
