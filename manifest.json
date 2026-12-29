@@ -1,7 +1,7 @@
 {
   "id": "family-hub",
   "name": "Family Hub",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Shared temple attendance goals, scripture study streaks, local seasonal gratitude tree, and grocery bargain finds.",
   "author": "OpenSkyLight Community",
   "repo": "JimmyLeBaron/openskylight-family-hub",
@@ -77,7 +77,7 @@
   "pages": [
     {
       "id": "goals",
-      "label": "Goals",
+      "label": "Discipleship",
       "showInNav": true
     },
     {
@@ -94,7 +94,7 @@
   "companionPages": [
     {
       "id": "goals",
-      "label": "Goals",
+      "label": "Discipleship",
       "showInNav": true
     },
     {

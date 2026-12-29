@@ -78,29 +78,29 @@ function makeMockCtx(dataDir, fetchImpl, hostSettingsOverride = { timezone: 'UTC
   return { ctx, call, getBroadcasts: () => broadcasts, secrets }
 }
 
-test('manifest.json matches extension spec v1.2.0 and declares 5 tiles, 3 kiosk pages, 3 companion pages', () => {
+test('manifest.json matches extension spec v1.2.1 and declares 5 tiles, 3 kiosk pages, 3 companion pages', () => {
   const manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8'))
   assert.equal(manifest.id, 'family-hub')
-  assert.equal(manifest.version, '1.2.0')
+  assert.equal(manifest.version, '1.2.1')
   assert.equal(manifest.hasSettings, true)
   assert.deepEqual(
     manifest.tiles.map((t) => t.id),
     ['temple-goal', 'scripture-study', 'shared-streaks', 'gratitude-tree', 'bargain-finds']
   )
   assert.deepEqual(
-    manifest.pages.map((p) => ({ id: p.id, showInNav: p.showInNav })),
+    manifest.pages.map((p) => ({ id: p.id, label: p.label, showInNav: p.showInNav })),
     [
-      { id: 'goals', showInNav: true },
-      { id: 'gratitude', showInNav: true },
-      { id: 'bargains', showInNav: true }
+      { id: 'goals', label: 'Discipleship', showInNav: true },
+      { id: 'gratitude', label: 'Tree', showInNav: true },
+      { id: 'bargains', label: 'Deals', showInNav: true }
     ]
   )
   assert.deepEqual(
-    manifest.companionPages.map((p) => ({ id: p.id, showInNav: p.showInNav })),
+    manifest.companionPages.map((p) => ({ id: p.id, label: p.label, showInNav: p.showInNav })),
     [
-      { id: 'goals', showInNav: true },
-      { id: 'gratitude', showInNav: true },
-      { id: 'bargains', showInNav: true }
+      { id: 'goals', label: 'Discipleship', showInNav: true },
+      { id: 'gratitude', label: 'Tree', showInNav: true },
+      { id: 'bargains', label: 'Deals', showInNav: true }
     ]
   )
 })
