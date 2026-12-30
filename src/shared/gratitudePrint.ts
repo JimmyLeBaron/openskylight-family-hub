@@ -271,7 +271,7 @@ export function renderPrintableTreeSvg(input: {
     .join('')
 
   return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" preserveAspectRatio="xMidYMid meet">
   <rect x="0" y="0" width="${width}" height="${height}" fill="#FFFDF8" />
   <rect x="22" y="22" width="${width - 44}" height="${height - 44}" rx="18" fill="none" stroke="#E3DAC6" stroke-width="2" />
   <text x="${width / 2}" y="68" text-anchor="middle" fill="${GRATITUDE_INK}" font-family="${DISPLAY_STACK}" font-size="34" font-weight="600">${escapeXml(titleText)}</text>
@@ -337,16 +337,19 @@ export function printSvgPages(svgStrings: string[]): void {
 
   const root = document.createElement('div')
   root.id = 'osl-gratitude-print-root'
+  root.dataset.pages = String(svgStrings.length)
   for (const svg of svgStrings) {
     const page = document.createElement('div')
     page.className = 'osl-print-page'
     page.innerHTML = svg
     root.appendChild(page)
   }
+  document.body.classList.add('osl-printing')
   document.body.appendChild(root)
 
   const cleanup = (): void => {
     window.removeEventListener('afterprint', cleanup)
+    document.body.classList.remove('osl-printing')
     root.remove()
   }
   window.addEventListener('afterprint', cleanup)

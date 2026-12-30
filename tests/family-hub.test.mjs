@@ -78,10 +78,10 @@ function makeMockCtx(dataDir, fetchImpl, hostSettingsOverride = { timezone: 'UTC
   return { ctx, call, getBroadcasts: () => broadcasts, secrets }
 }
 
-test('manifest.json matches extension spec v1.3.0 and declares 5 tiles, 3 kiosk pages, 3 companion pages', () => {
+test('manifest.json matches extension spec v1.3.1 and declares 5 tiles, 3 kiosk pages, 3 companion pages', () => {
   const manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8'))
   assert.equal(manifest.id, 'family-hub')
-  assert.equal(manifest.version, '1.3.0')
+  assert.equal(manifest.version, '1.3.1')
   assert.equal(manifest.hasSettings, true)
   assert.deepEqual(
     manifest.tiles.map((t) => t.id),
@@ -245,7 +245,14 @@ test('gratitudePrint: crisp light-paper SVG escapes XML, shows author signature,
   assert.ok(svg.includes('North Household · 1 Gratitude Note'))
   assert.ok(svg.includes('— Alex'), 'includes author signature')
   assert.ok(svg.includes('&amp;'), 'escapes ampersand safely')
+  assert.ok(svg.includes('preserveAspectRatio="xMidYMid meet"'), 'outer SVG scales proportionally inside page')
   assert.ok(!svg.includes('#FF00FF'), 'must not render person color dot on printed leaf')
+
+  const styleCss = readFileSync(join(root, 'src/style.css'), 'utf8')
+  const printBlock = styleCss.slice(styleCss.indexOf('@media print'))
+  assert.ok(printBlock.includes('size: letter landscape'), 'uses letter landscape page size')
+  assert.ok(!printBlock.includes('100vh'), 'must not use 100vh in print CSS')
+  assert.ok(!printBlock.includes('100vw'), 'must not use 100vw in print CSS')
 
   const emptySvg = renderPrintableTreeSvg({ tree: { ...tree, leaves: [] } })
   assert.ok(emptySvg.includes('No notes recorded for this period yet.'))
