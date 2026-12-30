@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { currentMonth } from '../shared/dates'
-import { formatMonthName } from '../shared/format'
+import { formatMonthName, formatRelativeTime } from '../shared/format'
 import { getSeasonById, tagColorForLeaf } from '../shared/gratitudeSeasons'
 import { ReadableSeasonalLeaf, SeasonalTreeScene, leafDisplayText } from '../shared/GratitudeTreeSvg'
 import type {
@@ -9,6 +9,7 @@ import type {
   GratitudeTreeDto,
   ScriptureMonthDto,
   SharedScriptureStreaksDto,
+  TempleLatestPhotoDto,
   TempleMonthDto
 } from '../shared/types'
 import { getSdk, useHubMutation, useHubQuery } from './sdk'
@@ -26,9 +27,15 @@ export function TempleGoalTile({ compact }: TileProps) {
   const monthLabel = formatMonthName(month)
   const { data: hub } = useHubQuery<FamilyHubStatusDto>('hub:getStatus')
   const { data: temple, isPending } = useHubQuery<TempleMonthDto>('goals:getTempleMonth', { month })
+  const { data: templePhoto } = useHubQuery<TempleLatestPhotoDto>(
+    'goals:getTemplePhoto',
+    { month },
+    { enabled: Boolean(hub?.connected && temple?.optedIn) }
+  )
   const setGoalMut = useHubMutation<{ month: string; targetCount: number }>('goals:setTempleGoal')
   const adjustMut = useHubMutation<{ month: string; delta: 1 | -1 }>('goals:adjustTempleCount')
   const [goalDraft, setGoalDraft] = useState(2)
+  const showPhoto = Boolean(temple?.optedIn && !compact && templePhoto?.hasPhoto && templePhoto.dataUrl)
 
   useEffect(() => {
     if (temple && !temple.optedIn) setGoalDraft(temple.lastMonthTarget ?? 2)
@@ -100,15 +107,38 @@ export function TempleGoalTile({ compact }: TileProps) {
           <button
             type="button"
             onClick={() => sdk.navigate('ext:family-hub:goals')}
-            className="flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden py-1"
+            className={`flex min-h-0 w-full flex-1 items-center overflow-hidden py-1 ${
+              showPhoto ? 'gap-3 justify-between' : 'justify-center'
+            }`}
           >
-            <TempleCircleGrid
-              target={temple.pooledTarget ?? 0}
-              completed={temple.pooledCompleted ?? 0}
-              compact={compact}
-              tile
-              centered
-            />
+            <div className={`flex min-h-0 h-full items-center justify-center overflow-hidden ${showPhoto ? 'min-w-0 flex-1' : 'w-full'}`}>
+              <TempleCircleGrid
+                target={temple.pooledTarget ?? 0}
+                completed={temple.pooledCompleted ?? 0}
+                compact={compact}
+                tile
+                centered
+              />
+            </div>
+            {showPhoto && templePhoto?.dataUrl && (
+              <div className="relative h-full w-[42%] max-w-44 shrink-0 overflow-hidden rounded-xl border border-line/60 bg-paper-deep/40">
+                <img
+                  src={templePhoto.dataUrl}
+                  alt="Latest temple trip"
+                  className="h-full w-full object-cover"
+                />
+                {templePhoto.uploadedAt && (
+                  <div
+                    className="absolute bottom-0 left-0 right-0 px-2 py-1 text-left"
+                    style={{ background: 'linear-gradient(to top, rgba(0,0,0,0.72), rgba(0,0,0,0))' }}
+                  >
+                    <span className="block truncate text-[11px] font-bold text-white">
+                      {formatRelativeTime(templePhoto.uploadedAt)}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
           </button>
           <div className="mt-2 flex shrink-0 items-center justify-between gap-2 border-t border-line/70 pt-2">
             <span className="text-base font-extrabold text-ink-soft tabular-nums">

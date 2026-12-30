@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { resolve, sep } from 'node:path'
 import { currentMonth, daysInMonth, isValidIsoDate, parseYearMonth, subtractDaysIso, todayIso } from '../shared/dates'
 import type {
   ScriptureMonthDto,
@@ -6,14 +8,28 @@ import type {
   ScriptureTrackMonthDto,
   SharedScriptureStreakEntryDto,
   SharedScriptureStreaksDto,
+  TempleLatestPhotoDto,
   TempleMonthDto
 } from '../shared/types'
 import type { FamilyHubClient } from './familyHubClient'
-import type { FamilyHubStore, ScriptureTrackRow, SharedScriptureCache, TempleCacheRow } from './store'
+import type {
+  FamilyHubStore,
+  ScriptureTrackRow,
+  SharedScriptureCache,
+  TempleCacheRow,
+  TemplePhotoCache
+} from './store'
 
 const DEFAULT_FAMILY_TRACK_ID = 'family-study'
 const DEFAULT_FAMILY_TRACK_COLOR = '#12A594'
 const DEFAULT_MEMBER_COLOR = '#0091FF'
+const TEMPLE_PHOTO_PREFIX = 'temple-latest-'
+const MAX_MEDIA_BYTES = 1_572_864
+const PHOTO_MIME_EXT: Record<string, string> = {
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/jpeg': 'jpg'
+}
 
 interface TempleMonthApiResponse {
   month: string
@@ -23,6 +39,36 @@ interface TempleMonthApiResponse {
   last_month_target: number | null
   pooled_target: number | null
   pooled_completed: number | null
+}
+
+interface TempleLatestPhotoApiResponse {
+  opted_in: boolean
+  has_photo: boolean
+  photo_id: string | null
+  mime_type: string | null
+  uploaded_at: string | null
+  is_mine: boolean
+}
+
+function normalizeMime(raw: string): string {
+  return raw.split(';', 1)[0].trim().toLowerCase()
+}
+
+function parseTempleDataUrl(dataUrl: string): { mimeType: string; buffer: Buffer; ext: string } {
+  const match = dataUrl.match(/^data:([^,]+);base64,(.+)$/s)
+  if (!match) throw new Error('Invalid photo data URL')
+  const mimeType = normalizeMime(match[1])
+  const ext = PHOTO_MIME_EXT[mimeType]
+  if (!ext) throw new Error(`Unsupported photo format: ${mimeType}`)
+  const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64')
+  if (buffer.length === 0 || buffer.length > MAX_MEDIA_BYTES) {
+    throw new Error('Photo must be between 1 byte and 1.5 MB')
+  }
+  return { mimeType, buffer, ext }
+}
+
+function safePhotoId(raw: string): string {
+  return raw.replace(/[^A-Za-z0-9_-]/g, '') || 'photo'
 }
 
 interface ScriptureStreaksApiResponse {
@@ -112,8 +158,100 @@ export function createGoalsModule(deps: {
   getPeople: () => { id: string; color: string }[]
   getTimezone: () => string | undefined
   onSharedStreakSynced?: () => void
+  onTemplePhotoSynced?: () => void
 }) {
-  const { store, hub, getPeople, getTimezone, onSharedStreakSynced } = deps
+  const { store, hub, getPeople, getTimezone, onSharedStreakSynced, onTemplePhotoSynced } = deps
+
+  function resolveMediaPath(fileName: string): string {
+    const root = resolve(store.mediaDir)
+    const full = resolve(root, fileName)
+    if (!full.startsWith(root + sep)) {
+      throw new Error('Invalid media path')
+    }
+    return full
+  }
+
+  function unlinkOtherTemplePhotos(keepFileName?: string | null): void {
+    try {
+      mkdirSync(store.mediaDir, { recursive: true })
+      for (const entry of readdirSync(store.mediaDir)) {
+        if (!entry.startsWith(TEMPLE_PHOTO_PREFIX)) continue
+        if (keepFileName && entry === keepFileName) continue
+        try {
+          unlinkSync(resolveMediaPath(entry))
+        } catch {
+          // best-effort cleanup
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  function writeTemplePhotoFile(photoId: string, mimeType: string, buffer: Buffer): string {
+    const ext = PHOTO_MIME_EXT[mimeType] ?? 'jpg'
+    const fileName = `${TEMPLE_PHOTO_PREFIX}${safePhotoId(photoId)}.${ext}`
+    mkdirSync(store.mediaDir, { recursive: true })
+    writeFileSync(resolveMediaPath(fileName), buffer)
+    unlinkOtherTemplePhotos(fileName)
+    return fileName
+  }
+
+  function readTemplePhotoDataUrl(fileName: string | null, mimeType: string | null): string | null {
+    if (!fileName || !mimeType) return null
+    try {
+      const full = resolveMediaPath(fileName)
+      if (!existsSync(full)) return null
+      const buf = readFileSync(full)
+      if (buf.length === 0) return null
+      return `data:${mimeType};base64,${buf.toString('base64')}`
+    } catch {
+      return null
+    }
+  }
+
+  function emptyTemplePhotoDto(connected: boolean, optedIn: boolean, syncedAt: string | null = null): TempleLatestPhotoDto {
+    return {
+      connected,
+      optedIn,
+      hasPhoto: false,
+      photoId: null,
+      mimeType: null,
+      dataUrl: null,
+      uploadedAt: null,
+      isMine: false,
+      syncedAt
+    }
+  }
+
+  function cacheToTemplePhotoDto(
+    cache: TemplePhotoCache,
+    opts: { optedIn: boolean; offline?: boolean }
+  ): TempleLatestPhotoDto {
+    if (!opts.optedIn) {
+      return { ...emptyTemplePhotoDto(true, false, cache.syncedAt), ...(opts.offline ? { offline: true } : {}) }
+    }
+    const dataUrl = cache.hasPhoto ? readTemplePhotoDataUrl(cache.mediaFile, cache.mimeType) : null
+    const hasPhoto = Boolean(cache.hasPhoto && dataUrl)
+    return {
+      connected: true,
+      optedIn: true,
+      hasPhoto,
+      photoId: hasPhoto ? cache.photoId : null,
+      mimeType: hasPhoto ? cache.mimeType : null,
+      dataUrl,
+      uploadedAt: hasPhoto ? cache.uploadedAt : null,
+      isMine: hasPhoto ? cache.isMine : false,
+      syncedAt: cache.syncedAt,
+      ...(opts.offline ? { offline: true } : {})
+    }
+  }
+
+  function clearTemplePhotoLocal(): void {
+    unlinkOtherTemplePhotos(null)
+    store.data.templePhotoCache = null
+    store.save()
+  }
 
   function upsertTempleCache(api: TempleMonthApiResponse): TempleCacheRow {
     const row: TempleCacheRow = {
@@ -166,6 +304,13 @@ export function createGoalsModule(deps: {
     })
     const saved = upsertTempleCache(api)
     hub.markSyncResult(true)
+    void syncTemplePhoto()
+      .then((changed) => {
+        if (changed) onTemplePhotoSynced?.()
+      })
+      .catch(() => {
+        // Ignore background photo sync failures
+      })
     return cacheRowToDto(saved, { connected: true })
   }
 
@@ -199,6 +344,190 @@ export function createGoalsModule(deps: {
       (before.pooledTarget ?? null) !== api.pooled_target ||
       (before.pooledCompleted ?? null) !== api.pooled_completed
     )
+  }
+
+  async function applyTemplePhotoMeta(month: string, api: TempleLatestPhotoApiResponse): Promise<TempleLatestPhotoDto> {
+    const now = new Date().toISOString()
+    if (!api.opted_in) {
+      if (month === currentMonth(getTimezone())) {
+        clearTemplePhotoLocal()
+      }
+      return emptyTemplePhotoDto(true, false, now)
+    }
+
+    if (!api.has_photo || !api.photo_id) {
+      unlinkOtherTemplePhotos(null)
+      const cache: TemplePhotoCache = {
+        hasPhoto: false,
+        photoId: null,
+        mimeType: null,
+        uploadedAt: null,
+        isMine: false,
+        mediaFile: null,
+        syncedAt: now
+      }
+      store.data.templePhotoCache = cache
+      store.save()
+      return emptyTemplePhotoDto(true, true, now)
+    }
+
+    const existing = store.data.templePhotoCache
+    if (existing && existing.photoId === api.photo_id && existing.mediaFile && existing.mimeType) {
+      const existingDataUrl = readTemplePhotoDataUrl(existing.mediaFile, existing.mimeType)
+      if (existingDataUrl) {
+        const updated: TemplePhotoCache = {
+          hasPhoto: true,
+          photoId: api.photo_id,
+          mimeType: api.mime_type ?? existing.mimeType,
+          uploadedAt: api.uploaded_at ?? existing.uploadedAt,
+          isMine: api.is_mine,
+          mediaFile: existing.mediaFile,
+          syncedAt: now
+        }
+        store.data.templePhotoCache = updated
+        store.save()
+        return {
+          connected: true,
+          optedIn: true,
+          hasPhoto: true,
+          photoId: updated.photoId,
+          mimeType: updated.mimeType,
+          dataUrl: existingDataUrl,
+          uploadedAt: updated.uploadedAt,
+          isMine: updated.isMine,
+          syncedAt: now
+        }
+      }
+    }
+
+    const bin = await hub.requestBinary(`/api/v1/temple/photo/media?month=${encodeURIComponent(month)}`)
+    const mimeType = bin.mimeType || api.mime_type || 'image/jpeg'
+    const fileName = writeTemplePhotoFile(api.photo_id, mimeType, bin.buffer)
+    const cache: TemplePhotoCache = {
+      hasPhoto: true,
+      photoId: api.photo_id,
+      mimeType,
+      uploadedAt: api.uploaded_at,
+      isMine: api.is_mine,
+      mediaFile: fileName,
+      syncedAt: now
+    }
+    store.data.templePhotoCache = cache
+    store.save()
+    return {
+      connected: true,
+      optedIn: true,
+      hasPhoto: true,
+      photoId: api.photo_id,
+      mimeType,
+      dataUrl: `data:${mimeType};base64,${bin.buffer.toString('base64')}`,
+      uploadedAt: api.uploaded_at,
+      isMine: api.is_mine,
+      syncedAt: now
+    }
+  }
+
+  async function getTemplePhoto(month?: string): Promise<TempleLatestPhotoDto> {
+    if (!hub.getCredentials()) {
+      return emptyTemplePhotoDto(false, false, null)
+    }
+    const targetMonth = month ?? currentMonth(getTimezone())
+    try {
+      const api = await hub.request<TempleLatestPhotoApiResponse>(
+        `/api/v1/temple/photo?month=${encodeURIComponent(targetMonth)}`
+      )
+      const dto = await applyTemplePhotoMeta(targetMonth, api)
+      hub.markSyncResult(true)
+      return dto
+    } catch (err) {
+      const cachedMonth = store.data.templeCache[targetMonth]
+      if (cachedMonth && !cachedMonth.optedIn) {
+        return { ...emptyTemplePhotoDto(true, false, cachedMonth.syncedAt), offline: true }
+      }
+      if (cachedMonth?.optedIn && store.data.templePhotoCache) {
+        return cacheToTemplePhotoDto(store.data.templePhotoCache, { optedIn: true, offline: true })
+      }
+      throw err
+    }
+  }
+
+  async function uploadTemplePhoto(input: { month?: string; photoDataUrl: string }): Promise<TempleLatestPhotoDto> {
+    if (!hub.getCredentials()) throw new Error('Connect to Family Hub in Settings first')
+    const targetMonth = input.month ?? currentMonth(getTimezone())
+    const parsed = parseTempleDataUrl(input.photoDataUrl)
+    const api = await hub.request<TempleLatestPhotoApiResponse>('/api/v1/temple/photo', {
+      method: 'PUT',
+      body: JSON.stringify({ month: targetMonth, photo_data_url: input.photoDataUrl })
+    })
+    const photoId = api.photo_id ?? randomUUID()
+    const mimeType = api.mime_type ?? parsed.mimeType
+    const fileName = writeTemplePhotoFile(photoId, mimeType, parsed.buffer)
+    const now = new Date().toISOString()
+    store.data.templePhotoCache = {
+      hasPhoto: true,
+      photoId,
+      mimeType,
+      uploadedAt: api.uploaded_at ?? now,
+      isMine: true,
+      mediaFile: fileName,
+      syncedAt: now
+    }
+    store.save()
+    hub.markSyncResult(true)
+    return {
+      connected: true,
+      optedIn: true,
+      hasPhoto: true,
+      photoId,
+      mimeType,
+      dataUrl: `data:${mimeType};base64,${parsed.buffer.toString('base64')}`,
+      uploadedAt: api.uploaded_at ?? now,
+      isMine: true,
+      syncedAt: now
+    }
+  }
+
+  async function deleteTemplePhoto(month?: string): Promise<TempleLatestPhotoDto> {
+    if (!hub.getCredentials()) throw new Error('Connect to Family Hub in Settings first')
+    const targetMonth = month ?? currentMonth(getTimezone())
+    await hub.request<TempleLatestPhotoApiResponse>(`/api/v1/temple/photo?month=${encodeURIComponent(targetMonth)}`, {
+      method: 'DELETE'
+    })
+    const now = new Date().toISOString()
+    unlinkOtherTemplePhotos(null)
+    store.data.templePhotoCache = {
+      hasPhoto: false,
+      photoId: null,
+      mimeType: null,
+      uploadedAt: null,
+      isMine: false,
+      mediaFile: null,
+      syncedAt: now
+    }
+    store.save()
+    hub.markSyncResult(true)
+    return emptyTemplePhotoDto(true, true, now)
+  }
+
+  async function syncTemplePhoto(): Promise<boolean> {
+    if (!hub.getCredentials()) return false
+    const month = currentMonth(getTimezone())
+    const before = store.data.templePhotoCache
+    const beforeKey = before
+      ? JSON.stringify([before.hasPhoto, before.photoId, before.isMine, before.uploadedAt])
+      : null
+
+    const api = await hub.request<TempleLatestPhotoApiResponse>(
+      `/api/v1/temple/photo?month=${encodeURIComponent(month)}`
+    )
+    const dto = await applyTemplePhotoMeta(month, api)
+    hub.markSyncResult(true)
+
+    const after = store.data.templePhotoCache
+    const afterKey = after
+      ? JSON.stringify([after.hasPhoto, after.photoId, after.isMine, after.uploadedAt])
+      : null
+    return beforeKey !== afterKey || (!before && dto.hasPhoto)
   }
 
   function ensureDefaultTrack(): void {
@@ -634,6 +963,11 @@ export function createGoalsModule(deps: {
     setTempleGoal,
     adjustTempleCount,
     syncCurrentMonth,
+    getTemplePhoto,
+    uploadTemplePhoto,
+    deleteTemplePhoto,
+    syncTemplePhoto,
+    clearTemplePhotoLocal,
     listScriptureTracks,
     getScriptureMonth,
     createScriptureTrack,

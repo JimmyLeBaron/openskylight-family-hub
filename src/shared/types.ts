@@ -34,6 +34,19 @@ export interface TempleMonthDto {
   offline?: boolean
 }
 
+export interface TempleLatestPhotoDto {
+  connected: boolean
+  optedIn: boolean
+  hasPhoto: boolean
+  photoId: string | null
+  mimeType: string | null
+  dataUrl: string | null
+  uploadedAt: string | null
+  isMine: boolean
+  syncedAt: string | null
+  offline?: boolean
+}
+
 export interface ScriptureTrackDto {
   id: string
   label: string

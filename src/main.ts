@@ -17,7 +17,8 @@ export function activate(ctx: ExtensionMainContext): () => void {
     hub,
     getPeople: () => ctx.people.list(),
     getTimezone,
-    onSharedStreakSynced: () => ctx.broadcast()
+    onSharedStreakSynced: () => ctx.broadcast(),
+    onTemplePhotoSynced: () => ctx.broadcast()
   })
   const gratitude = createGratitudeModule({ ctx, store, getTimezone })
   const bargains = createBargainsModule({ ctx, store, hub })
@@ -28,6 +29,7 @@ export function activate(ctx: ExtensionMainContext): () => void {
     try {
       const results = await Promise.allSettled([
         goals.syncCurrentMonth(),
+        goals.syncTemplePhoto(),
         goals.syncSharedStreaks(),
         bargains.sync()
       ])
@@ -68,6 +70,7 @@ export function activate(ctx: ExtensionMainContext): () => void {
     'hub:disconnect',
     () => {
       hub.disconnect()
+      goals.clearTemplePhotoLocal()
       goals.clearSharedStreakLocal()
       ctx.broadcast()
       return { ok: true }
@@ -104,6 +107,30 @@ export function activate(ctx: ExtensionMainContext): () => void {
     async (payload) => {
       const p = payload as { month: string; delta: 1 | -1 }
       const res = await goals.adjustTempleCount(p.month, p.delta)
+      ctx.broadcast()
+      return res
+    },
+    { companion: true }
+  )
+  ctx.ipc.handle(
+    'goals:getTemplePhoto',
+    (payload) => goals.getTemplePhoto((payload as { month?: string } | undefined)?.month),
+    { companion: true }
+  )
+  ctx.ipc.handle(
+    'goals:uploadTemplePhoto',
+    async (payload) => {
+      const p = payload as { month?: string; photoDataUrl: string }
+      const res = await goals.uploadTemplePhoto(p)
+      ctx.broadcast()
+      return res
+    },
+    { companion: true }
+  )
+  ctx.ipc.handle(
+    'goals:deleteTemplePhoto',
+    async (payload) => {
+      const res = await goals.deleteTemplePhoto((payload as { month?: string } | undefined)?.month)
       ctx.broadcast()
       return res
     },

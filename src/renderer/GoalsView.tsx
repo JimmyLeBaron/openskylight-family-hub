@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
 import { currentMonth, formatMonthTitle, shiftMonth, weekdayOfFirst } from '../shared/dates'
-import { formatMonthName } from '../shared/format'
+import { formatMonthName, formatRelativeTime } from '../shared/format'
 import {
   PERSON_COLORS,
   type FamilyHubStatusDto,
   type ScriptureMonthDto,
   type ScriptureTrackDto,
   type SharedScriptureStreaksDto,
+  type TempleLatestPhotoDto,
   type TempleMonthDto
 } from '../shared/types'
 import { getSdk, useHubMutation, useHubQuery } from './sdk'
@@ -52,13 +53,20 @@ function TempleSection({ month, isCurrentMonth }: { month: string; isCurrentMont
   const { BigButton, Dialog } = getSdk().ui
   const { data: hub } = useHubQuery<FamilyHubStatusDto>('hub:getStatus')
   const { data: temple, isPending, error } = useHubQuery<TempleMonthDto>('goals:getTempleMonth', { month })
+  const { data: templePhoto } = useHubQuery<TempleLatestPhotoDto>(
+    'goals:getTemplePhoto',
+    { month },
+    { enabled: Boolean(hub?.connected && temple?.optedIn) }
+  )
   const setGoalMut = useHubMutation<{ month: string; targetCount: number }, TempleMonthDto>('goals:setTempleGoal')
   const adjustMut = useHubMutation<{ month: string; delta: 1 | -1 }, TempleMonthDto>('goals:adjustTempleCount')
+  const deletePhotoMut = useHubMutation<{ month?: string }, TempleLatestPhotoDto>('goals:deleteTemplePhoto')
   const monthLabel = formatMonthName(month)
 
   const [optInDraft, setOptInDraft] = useState(2)
   const [goalDialogOpen, setGoalDialogOpen] = useState(false)
   const [editGoalDraft, setEditGoalDraft] = useState(2)
+  const [lightboxOpen, setLightboxOpen] = useState(false)
 
   useEffect(() => {
     if (temple && !temple.optedIn) {
@@ -108,6 +116,8 @@ function TempleSection({ month, isCurrentMonth }: { month: string; isCurrentMont
   const bonusCount = Math.max(0, pooledCompleted - pooledTarget)
   const myTarget = temple.myTarget ?? 0
   const myBonus = Math.max(0, temple.myCompleted - myTarget)
+  const hasPhoto = Boolean(templePhoto?.hasPhoto && templePhoto.dataUrl)
+  const photoTime = templePhoto?.uploadedAt ? formatRelativeTime(templePhoto.uploadedAt) : ''
 
   return (
     <section className="rounded-card bg-card p-6 shadow-card">
@@ -166,12 +176,50 @@ function TempleSection({ month, isCurrentMonth }: { month: string; isCurrentMont
           </div>
         )
       ) : (
-        <div className="mt-5 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(23rem,0.95fr)]">
+        <div
+          className={`mt-5 grid grid-cols-1 gap-4 ${
+            hasPhoto
+              ? 'lg:grid-cols-[minmax(0,1.25fr)_minmax(14rem,0.75fr)_minmax(21rem,0.9fr)]'
+              : 'lg:grid-cols-[minmax(0,1.45fr)_minmax(23rem,0.95fr)]'
+          }`}
+        >
           <div className="flex flex-col justify-center rounded-2xl border border-line/60 bg-paper-deep/30 p-5">
             <div className="flex flex-1 items-center justify-center rounded-2xl border border-line/60 bg-card/85 px-6 py-5">
               <TempleCircleGrid target={pooledTarget} completed={pooledCompleted} centered />
             </div>
           </div>
+
+          {hasPhoto && templePhoto?.dataUrl && (
+            <div className="flex flex-col justify-between gap-2.5 rounded-2xl border border-line/60 bg-paper-deep/30 p-4">
+              <button
+                type="button"
+                onClick={() => setLightboxOpen(true)}
+                className="pressable relative aspect-[4/3] w-full flex-1 overflow-hidden rounded-xl border border-line/60 bg-card/85"
+                aria-label="Open latest temple trip photo"
+              >
+                <img
+                  src={templePhoto.dataUrl}
+                  alt="Latest temple trip"
+                  className="h-full w-full object-cover"
+                />
+              </button>
+              <div className="flex items-center justify-between gap-2 px-0.5">
+                <span className="truncate text-sm font-bold text-ink-soft">
+                  {photoTime ? `Latest trip · ${photoTime}` : 'Latest trip'}
+                </span>
+                {templePhoto.isMine && (
+                  <button
+                    type="button"
+                    onClick={() => deletePhotoMut.mutate({ month })}
+                    disabled={deletePhotoMut.isPending}
+                    className="pressable shrink-0 rounded-lg px-2 py-1 text-sm font-extrabold text-ember-deep hover:bg-paper-deep disabled:opacity-40"
+                  >
+                    {deletePhotoMut.isPending ? 'Removing…' : 'Remove'}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           <div className="flex flex-col justify-between gap-4 rounded-2xl border border-line/60 bg-paper-deep/30 p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -267,6 +315,48 @@ function TempleSection({ month, isCurrentMonth }: { month: string; isCurrentMont
           </div>
         </div>
       </Dialog>
+
+      {lightboxOpen && hasPhoto && templePhoto?.dataUrl && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          onClick={() => setLightboxOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Latest temple trip photo"
+        >
+          <div
+            className="relative flex max-h-[90vh] max-w-4xl flex-col items-center gap-3 rounded-2xl bg-card p-3 shadow-card"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img
+              src={templePhoto.dataUrl}
+              alt="Latest temple trip"
+              className="max-h-[75vh] w-full rounded-xl object-contain"
+            />
+            <div className="flex w-full items-center justify-between gap-3 px-1">
+              <span className="text-base font-bold text-ink-soft">
+                {photoTime ? `Latest trip · ${photoTime}` : 'Latest trip'}
+              </span>
+              <div className="flex items-center gap-2">
+                {templePhoto.isMine && (
+                  <BigButton
+                    variant="danger"
+                    disabled={deletePhotoMut.isPending}
+                    onClick={() =>
+                      deletePhotoMut.mutate({ month }, { onSuccess: () => setLightboxOpen(false) })
+                    }
+                  >
+                    {deletePhotoMut.isPending ? 'Removing…' : 'Remove'}
+                  </BigButton>
+                )}
+                <BigButton variant="ghost" onClick={() => setLightboxOpen(false)}>
+                  Close
+                </BigButton>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   )
 }

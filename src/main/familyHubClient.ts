@@ -142,6 +142,40 @@ export function createFamilyHubClient(ctx: ExtensionMainContext, store: FamilyHu
     return (await res.json()) as T
   }
 
+  async function requestBinary(
+    path: string,
+    init: RequestInit = {}
+  ): Promise<{ buffer: Buffer; mimeType: string }> {
+    const creds = getCredentials()
+    if (!creds) throw new Error('Connect to Family Hub in Settings first')
+    const url = `${creds.serverUrl}${path}`
+    const headers = new Headers(init.headers)
+    headers.set('Authorization', `Bearer ${creds.token}`)
+
+    let res: Response
+    try {
+      res = await ctx.fetch(url, { ...init, headers })
+    } catch (err) {
+      throw new Error(err instanceof Error ? err.message : 'Unable to reach Family Hub server')
+    }
+
+    if (!res.ok) {
+      let detail = `Family Hub error (${res.status})`
+      try {
+        const body = (await res.json()) as { detail?: string }
+        if (typeof body?.detail === 'string' && body.detail.trim()) detail = body.detail
+      } catch {
+        // non-JSON body
+      }
+      throw new Error(detail)
+    }
+
+    const rawMime = res.headers.get('content-type') || 'image/jpeg'
+    const mimeType = rawMime.split(';', 1)[0].trim().toLowerCase()
+    const buffer = Buffer.from(await res.arrayBuffer())
+    return { buffer, mimeType }
+  }
+
   async function join(input: {
     serverUrl: string
     inviteCode: string
@@ -219,6 +253,7 @@ export function createFamilyHubClient(ctx: ExtensionMainContext, store: FamilyHu
     getCredentials,
     getStatus,
     request,
+    requestBinary,
     join,
     updateDisplayName,
     disconnect,

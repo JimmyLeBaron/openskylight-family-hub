@@ -13,6 +13,16 @@ export interface TempleCacheRow {
   syncedAt: string
 }
 
+export interface TemplePhotoCache {
+  hasPhoto: boolean
+  photoId: string | null
+  mimeType: string | null
+  uploadedAt: string | null
+  isMine: boolean
+  mediaFile: string | null
+  syncedAt: string
+}
+
 export interface ScriptureTrackRow {
   id: string
   label: string
@@ -94,6 +104,7 @@ export interface BargainRow {
 export interface FamilyHubStoreData {
   version: 1
   templeCache: Record<string, TempleCacheRow>
+  templePhotoCache: TemplePhotoCache | null
   scriptureTracks: ScriptureTrackRow[]
   scriptureLogs: ScriptureLogRow[]
   sharedScriptureTrackId: string | null
@@ -107,6 +118,7 @@ function emptyStore(): FamilyHubStoreData {
   return {
     version: 1,
     templeCache: {},
+    templePhotoCache: null,
     scriptureTracks: [],
     scriptureLogs: [],
     sharedScriptureTrackId: null,
@@ -130,6 +142,10 @@ export function createJsonStore(dataDir: string) {
       state = {
         version: 1,
         templeCache: parsed.templeCache && typeof parsed.templeCache === 'object' ? parsed.templeCache : {},
+        templePhotoCache:
+          parsed.templePhotoCache && typeof parsed.templePhotoCache === 'object'
+            ? parsed.templePhotoCache
+            : null,
         scriptureTracks: Array.isArray(parsed.scriptureTracks) ? parsed.scriptureTracks : [],
         scriptureLogs: Array.isArray(parsed.scriptureLogs) ? parsed.scriptureLogs : [],
         sharedScriptureTrackId:

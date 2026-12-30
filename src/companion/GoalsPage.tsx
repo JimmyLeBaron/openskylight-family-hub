@@ -1,16 +1,40 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { currentMonth, formatMonthTitle, shiftMonth, weekdayOfFirst } from '../shared/dates'
-import { formatMonthName } from '../shared/format'
+import { formatMonthName, formatRelativeTime } from '../shared/format'
 import {
   PERSON_COLORS,
   type FamilyHubStatusDto,
   type ScriptureMonthDto,
   type ScriptureTrackDto,
   type SharedScriptureStreaksDto,
+  type TempleLatestPhotoDto,
   type TempleMonthDto
 } from '../shared/types'
 import { getCompanionSdk, useCompMutation, useCompQuery } from './sdk'
 import { Card, CheckCircle, EmptyNote, FamilyHubConnectCard, GhostButton, PrimaryButton, TextInput, textOn } from './ui'
+
+async function compressTempleImage(file: File, maxDim = 1400, quality = 0.82): Promise<string> {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => (typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Read failed')))
+    reader.onerror = () => reject(new Error('Read failed'))
+    reader.readAsDataURL(file)
+  })
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image()
+    el.onload = () => resolve(el)
+    el.onerror = () => reject(new Error('Image decode failed'))
+    el.src = dataUrl
+  })
+  const scale = Math.min(1, maxDim / Math.max(img.width, img.height))
+  const c = document.createElement('canvas')
+  c.width = Math.max(1, Math.round(img.width * scale))
+  c.height = Math.max(1, Math.round(img.height * scale))
+  const ctx = c.getContext('2d')
+  if (!ctx) return dataUrl
+  ctx.drawImage(img, 0, 0, c.width, c.height)
+  return c.toDataURL('image/jpeg', quality)
+}
 
 function TempleCircleGrid({
   target,
@@ -92,8 +116,17 @@ export function GoalsPage() {
 
   const { data: hub } = useCompQuery<FamilyHubStatusDto>('hub:getStatus')
   const { data: temple, isPending: templePending } = useCompQuery<TempleMonthDto>('goals:getTempleMonth', { month })
+  const { data: templePhoto } = useCompQuery<TempleLatestPhotoDto>(
+    'goals:getTemplePhoto',
+    { month },
+    { enabled: Boolean(hub?.connected && temple?.optedIn) }
+  )
   const setGoalMut = useCompMutation<{ month: string; targetCount: number }>('goals:setTempleGoal')
   const adjustMut = useCompMutation<{ month: string; delta: 1 | -1 }>('goals:adjustTempleCount')
+  const uploadPhotoMut = useCompMutation<{ month?: string; photoDataUrl: string }, TempleLatestPhotoDto>(
+    'goals:uploadTemplePhoto'
+  )
+  const deletePhotoMut = useCompMutation<{ month?: string }, TempleLatestPhotoDto>('goals:deleteTemplePhoto')
 
   const { data: scripture, isPending: scripturePending } = useCompQuery<ScriptureMonthDto>('goals:getScriptureMonth', {
     month
@@ -121,7 +154,27 @@ export function GoalsPage() {
   const [newColor, setNewColor] = useState<string>(PERSON_COLORS[4])
   const [editingShare, setEditingShare] = useState(false)
   const [shareTrackDraft, setShareTrackDraft] = useState<string>('')
+  const [photoPromptOpen, setPhotoPromptOpen] = useState(false)
+  const [photoError, setPhotoError] = useState<string | null>(null)
+  const [lightboxOpen, setLightboxOpen] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
   const activeTracks = allTracks.filter((t) => t.active)
+  const hasPhoto = Boolean(templePhoto?.hasPhoto && templePhoto.dataUrl)
+  const photoTime = templePhoto?.uploadedAt ? formatRelativeTime(templePhoto.uploadedAt) : ''
+
+  const handlePhotoFile = async (file: File | undefined) => {
+    if (!file) return
+    setPhotoError(null)
+    try {
+      const compressed = await compressTempleImage(file, 1400, 0.82)
+      await uploadPhotoMut.mutateAsync({ month, photoDataUrl: compressed })
+      setPhotoPromptOpen(false)
+    } catch (err) {
+      setPhotoError(err instanceof Error ? err.message : 'Could not upload photo')
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = ''
+    }
+  }
 
   useEffect(() => {
     if (temple && !temple.optedIn) setOptInDraft(temple.lastMonthTarget ?? 2)
@@ -212,6 +265,46 @@ export function GoalsPage() {
             {temple.offline && <p className="text-sm font-bold text-ink-faint">Showing cached totals (offline).</p>}
             <TempleCircleGrid target={pooledTarget} completed={pooledCompleted} />
 
+            {hasPhoto && templePhoto?.dataUrl && (
+              <div className="overflow-hidden rounded-xl border border-line/60 bg-paper-deep/30">
+                <button
+                  type="button"
+                  onClick={() => setLightboxOpen(true)}
+                  className="pressable block w-full overflow-hidden"
+                  aria-label="Open latest temple trip photo"
+                >
+                  <img
+                    src={templePhoto.dataUrl}
+                    alt="Latest temple trip"
+                    className="aspect-[16/10] max-h-56 w-full object-cover"
+                  />
+                </button>
+                <div className="flex items-center justify-between gap-2 px-3 py-2">
+                  <span className="truncate text-xs font-bold text-ink-soft">
+                    {photoTime ? `Latest trip · ${photoTime}` : 'Latest trip'}
+                  </span>
+                  {templePhoto.isMine && (
+                    <button
+                      type="button"
+                      onClick={() => deletePhotoMut.mutate({ month })}
+                      disabled={deletePhotoMut.isPending}
+                      className="pressable shrink-0 text-xs font-extrabold text-ember-deep disabled:opacity-40"
+                    >
+                      {deletePhotoMut.isPending ? 'Removing…' : 'Remove'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => void handlePhotoFile(e.target.files?.[0])}
+            />
+
             <div className="border-t border-line/70 pt-3">
               <div className="flex items-center justify-between gap-2 text-sm font-extrabold">
                 <span className="flex flex-wrap items-center gap-1.5 text-ink-soft">
@@ -266,21 +359,68 @@ export function GoalsPage() {
               )}
 
               {isCurrentMonth && (
-                <div className="mt-3 flex gap-2">
+                <div className="mt-3 flex flex-col gap-2">
+                  <div className="flex gap-2">
+                    <GhostButton
+                      className="flex-1"
+                      onClick={() => adjustMut.mutate({ month, delta: -1 })}
+                      disabled={temple.myCompleted <= 0 || adjustMut.isPending}
+                    >
+                      Undo
+                    </GhostButton>
+                    <PrimaryButton
+                      className="flex-[2]"
+                      onClick={() =>
+                        adjustMut.mutate(
+                          { month, delta: 1 },
+                          {
+                            onSuccess: () => {
+                              setPhotoError(null)
+                              setPhotoPromptOpen(true)
+                            }
+                          }
+                        )
+                      }
+                      disabled={adjustMut.isPending}
+                    >
+                      +1 Temple Trip
+                    </PrimaryButton>
+                  </div>
+
+                  {photoPromptOpen && (
+                    <div className="flex flex-col gap-2 rounded-xl border border-ember/30 bg-ember-soft/35 p-3">
+                      <p className="text-sm font-extrabold text-ink">Share a photo from this trip?</p>
+                      <div className="flex gap-2">
+                        <PrimaryButton
+                          className="flex-1"
+                          disabled={uploadPhotoMut.isPending}
+                          onClick={() => fileInputRef.current?.click()}
+                        >
+                          {uploadPhotoMut.isPending ? 'Uploading…' : 'Choose Photo'}
+                        </PrimaryButton>
+                        <GhostButton className="flex-1" onClick={() => setPhotoPromptOpen(false)}>
+                          Not now
+                        </GhostButton>
+                      </div>
+                    </div>
+                  )}
+
                   <GhostButton
-                    className="flex-1"
-                    onClick={() => adjustMut.mutate({ month, delta: -1 })}
-                    disabled={temple.myCompleted <= 0 || adjustMut.isPending}
+                    className="w-full"
+                    disabled={uploadPhotoMut.isPending}
+                    onClick={() => {
+                      setPhotoError(null)
+                      fileInputRef.current?.click()
+                    }}
                   >
-                    Undo
+                    {uploadPhotoMut.isPending
+                      ? 'Uploading photo…'
+                      : hasPhoto
+                        ? 'Replace Photo'
+                        : 'Share Photo'}
                   </GhostButton>
-                  <PrimaryButton
-                    className="flex-[2]"
-                    onClick={() => adjustMut.mutate({ month, delta: 1 })}
-                    disabled={adjustMut.isPending}
-                  >
-                    +1 Temple Trip
-                  </PrimaryButton>
+
+                  {photoError && <p className="text-xs font-bold text-ember-deep">{photoError}</p>}
                 </div>
               )}
             </div>
@@ -599,6 +739,45 @@ export function GoalsPage() {
           </div>
         )}
       </Card>
+
+      {lightboxOpen && hasPhoto && templePhoto?.dataUrl && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          onClick={() => setLightboxOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Latest temple trip photo"
+        >
+          <div
+            className="flex max-h-[85vh] w-full max-w-lg flex-col gap-3 rounded-2xl bg-card p-3 shadow-card"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img
+              src={templePhoto.dataUrl}
+              alt="Latest temple trip"
+              className="max-h-[65vh] w-full rounded-xl object-contain"
+            />
+            <div className="flex items-center justify-between gap-2 px-1">
+              <span className="truncate text-xs font-bold text-ink-soft">
+                {photoTime ? `Latest trip · ${photoTime}` : 'Latest trip'}
+              </span>
+              <div className="flex shrink-0 items-center gap-2">
+                {templePhoto.isMine && (
+                  <GhostButton
+                    disabled={deletePhotoMut.isPending}
+                    onClick={() =>
+                      deletePhotoMut.mutate({ month }, { onSuccess: () => setLightboxOpen(false) })
+                    }
+                  >
+                    {deletePhotoMut.isPending ? 'Removing…' : 'Remove'}
+                  </GhostButton>
+                )}
+                <PrimaryButton onClick={() => setLightboxOpen(false)}>Close</PrimaryButton>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
