@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -78,10 +78,10 @@ function makeMockCtx(dataDir, fetchImpl, hostSettingsOverride = { timezone: 'UTC
   return { ctx, call, getBroadcasts: () => broadcasts, secrets }
 }
 
-test('manifest.json matches extension spec v1.2.1 and declares 5 tiles, 3 kiosk pages, 3 companion pages', () => {
+test('manifest.json matches extension spec v1.3.0 and declares 5 tiles, 3 kiosk pages, 3 companion pages', () => {
   const manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8'))
   assert.equal(manifest.id, 'family-hub')
-  assert.equal(manifest.version, '1.2.1')
+  assert.equal(manifest.version, '1.3.0')
   assert.equal(manifest.hasSettings, true)
   assert.deepEqual(
     manifest.tiles.map((t) => t.id),
@@ -291,6 +291,9 @@ test('main bundle: local-only gratitude lifecycle, zero hub gratitude calls, res
     const calls = []
     let templeMyTarget = null
     let templeMyCompleted = 0
+    let templePhoto = null
+    let failTemplePhoto = false
+    let templePhotoSeq = 0
     const remoteDeals = []
     let sharedOptedIn = false
     let sharedMyCurrent = 0
@@ -351,6 +354,64 @@ test('main bundle: local-only gratitude lifecycle, zero hub gratitude calls, res
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         )
+      }
+      if (u.includes('/api/v1/temple/photo/media') && method === 'GET') {
+        if (failTemplePhoto) throw new Error('offline')
+        if (templeMyTarget === null) return new Response('Forbidden', { status: 403 })
+        if (!templePhoto) return new Response('Not found', { status: 404 })
+        return new Response(templePhoto.buffer, {
+          status: 200,
+          headers: { 'Content-Type': templePhoto.mimeType }
+        })
+      }
+      if (u.includes('/api/v1/temple/photo') && method === 'GET') {
+        if (failTemplePhoto) throw new Error('offline')
+        if (templeMyTarget === null) {
+          return new Response(JSON.stringify({ opted_in: false, has_photo: false }), { status: 200 })
+        }
+        if (!templePhoto) {
+          return new Response(JSON.stringify({ opted_in: true, has_photo: false }), { status: 200 })
+        }
+        return new Response(
+          JSON.stringify({
+            opted_in: true,
+            has_photo: true,
+            photo_id: templePhoto.photoId,
+            mime_type: templePhoto.mimeType,
+            uploaded_at: templePhoto.uploadedAt,
+            is_mine: templePhoto.isMine
+          }),
+          { status: 200 }
+        )
+      }
+      if (u.endsWith('/api/v1/temple/photo') && method === 'PUT') {
+        if (templeMyTarget === null) return new Response('Opt in first', { status: 409 })
+        const [hdr, b64] = body.photo_data_url.split(',')
+        const mimeType = hdr.slice(5).split(';')[0]
+        templePhotoSeq += 1
+        templePhoto = {
+          photoId: `photo-${templePhotoSeq}`,
+          mimeType,
+          buffer: Buffer.from(b64, 'base64'),
+          uploadedAt: '2026-12-28T12:00:00Z',
+          isMine: true
+        }
+        return new Response(
+          JSON.stringify({
+            opted_in: true,
+            has_photo: true,
+            photo_id: templePhoto.photoId,
+            mime_type: templePhoto.mimeType,
+            uploaded_at: templePhoto.uploadedAt,
+            is_mine: true
+          }),
+          { status: 200 }
+        )
+      }
+      if (u.includes('/api/v1/temple/photo') && method === 'DELETE') {
+        if (templeMyTarget === null) return new Response('Opt in first', { status: 409 })
+        templePhoto = null
+        return new Response(JSON.stringify({ opted_in: true, has_photo: false }), { status: 200 })
       }
       if (u.includes('/api/v1/temple/months/') && u.endsWith('/goal') && method === 'PUT') {
         templeMyTarget = body.target_count
@@ -468,11 +529,54 @@ test('main bundle: local-only gratitude lifecycle, zero hub gratitude calls, res
       assert.equal(joined.connected, true)
       assert.equal(secrets.get('token'), 'tok-abc')
 
+      // Temple photo gated before opt-in
+      const gatedPhoto = await call('goals:getTemplePhoto', { month: '2026-12' })
+      assert.equal(gatedPhoto.connected, true)
+      assert.equal(gatedPhoto.optedIn, false)
+      assert.equal(gatedPhoto.hasPhoto, false)
+
       // Temple goal + Scripture
       const t1 = await call('goals:setTempleGoal', { month: '2026-12', targetCount: 4 })
       assert.equal(t1.pooledTarget, 14)
       const t2 = await call('goals:adjustTempleCount', { month: '2026-12', delta: 1 })
       assert.equal(t2.pooledCompleted, 6)
+
+      // Temple latest photo: upload, cache, replace (unlink old file), offline fallback, delete
+      const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+      const tinyJpg = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA='
+      const up1 = await call('goals:uploadTemplePhoto', { month: '2026-12', photoDataUrl: tinyPng })
+      assert.equal(up1.hasPhoto, true)
+      assert.equal(up1.isMine, true)
+      assert.equal(up1.photoId, 'photo-1')
+      assert.ok(up1.dataUrl.startsWith('data:image/png;base64,'))
+      const mediaDir = join(dataDir, 'media')
+      const files1 = readdirSync(mediaDir).filter((f) => f.startsWith('temple-latest-'))
+      assert.deepEqual(files1, ['temple-latest-photo-1.png'])
+
+      // Replace photo -> old file unlinked, only new file remains
+      const up2 = await call('goals:uploadTemplePhoto', { month: '2026-12', photoDataUrl: tinyJpg })
+      assert.equal(up2.photoId, 'photo-2')
+      assert.ok(up2.dataUrl.startsWith('data:image/jpeg;base64,'))
+      const files2 = readdirSync(mediaDir).filter((f) => f.startsWith('temple-latest-'))
+      assert.deepEqual(files2, ['temple-latest-photo-2.jpg'])
+
+      // Offline fallback serves cached photo
+      failTemplePhoto = true
+      const offPhoto = await call('goals:getTemplePhoto', { month: '2026-12' })
+      assert.equal(offPhoto.offline, true)
+      assert.equal(offPhoto.hasPhoto, true)
+      assert.equal(offPhoto.photoId, 'photo-2')
+      failTemplePhoto = false
+
+      // Delete removes remote + local file
+      const delPhoto = await call('goals:deleteTemplePhoto', { month: '2026-12' })
+      assert.equal(delPhoto.optedIn, true)
+      assert.equal(delPhoto.hasPhoto, false)
+      assert.deepEqual(readdirSync(mediaDir).filter((f) => f.startsWith('temple-latest-')), [])
+
+      // Re-upload before disconnect test so disconnect cleanup is verified
+      await call('goals:uploadTemplePhoto', { month: '2026-12', photoDataUrl: tinyPng })
+      assert.equal(readdirSync(mediaDir).filter((f) => f.startsWith('temple-latest-')).length, 1)
 
       const sm = await call('goals:getScriptureMonth', { month: '2026-12' })
       assert.equal(sm.tracks.length, 1)
@@ -648,6 +752,12 @@ test('main bundle: local-only gratitude lifecycle, zero hub gratitude calls, res
       await call('goals:setSharedScriptureTrack', { trackId: 'family-study' })
       await call('hub:disconnect')
       assert.equal((await call('hub:getStatus')).connected, false)
+      assert.equal(
+        existsSync(join(dataDir, 'media'))
+          ? readdirSync(join(dataDir, 'media')).filter((f) => f.startsWith('temple-latest-')).length
+          : 0,
+        0
+      )
       const afterDisc = await call('goals:getSharedScriptureStreaks')
       assert.equal(afterDisc.connected, false)
       assert.equal(afterDisc.optedIn, false)
